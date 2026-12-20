@@ -1,0 +1,11 @@
+function getint(x: int) -> int {
+    return x
+}
+
+function identity(x) {
+    return x
+}
+
+function main() {
+    return identity(getint(1))
+}

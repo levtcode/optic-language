@@ -142,48 +142,6 @@ std::string type_name(TypeSpec spec) {
     return std::string(names[static_cast<unsigned>(spec.type)]) + (spec.nullable ? "?" : "");
 }
 
-bool scalar_character(const std::string& value) {
-    if (value.empty()) {
-        return false;
-    }
-
-    const auto lead = static_cast<unsigned char>(value[0]);
-    unsigned count = 1, code = lead;
-
-    if (lead >= 0xc2 && lead <= 0xdf) {
-        count = 2;
-        code = lead & 0x1f;
-    } else if (lead >= 0xe0 && lead <= 0xef) {
-        count = 3;
-        code = lead & 0x0f;
-    } else if (lead >= 0xf0 && lead <= 0xf4) {
-        count = 4;
-        code = lead & 0x07;
-    } else if (lead >= 0x80) {
-        return false;
-    }
-
-    if (value.size() != count) {
-        return false;
-    }
-
-    for (unsigned i = 1; i < count; ++i) {
-        const auto c = static_cast<unsigned char>(value[i]);
-
-        if ((c & 0xc0) != 0x80) {
-            return false;
-        }
-        code = (code << 6) | (c & 0x3f);
-    }
-
-    if ((count == 2 && code < 0x80) || (count == 3 && code < 0x800) ||
-        (count == 4 && code < 0x10000)) {
-        return false;
-    }
-
-    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
-}
-
 std::string quote(const std::string& text, char delimiter = '"') {
     constexpr char digits[] = "0123456789abcdef";
     std::string out(1, delimiter);
@@ -556,7 +514,7 @@ public:
         } else if (token.type == Kind::StringLiteral) {
             result.value = token.value;
         } else if (token.type == Kind::CharLiteral) {
-            if (!scalar_character(token.value)) {
+            if (!lexer::is_scalar_character(token.value)) {
                 fail(file, token, "A macro char must contain one Unicode scalar.");
             }
 
@@ -1095,7 +1053,7 @@ class Evaluator {
             }
 
             if (const auto* s = std::get_if<std::string>(&arg)) {
-                if (scalar_character(*s)) {
+                if (lexer::is_scalar_character(*s)) {
                     return Character{*s};
                 }
             }

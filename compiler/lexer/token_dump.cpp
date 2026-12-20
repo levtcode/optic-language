@@ -9,7 +9,6 @@
 #include <string_view>
 
 namespace optic::compiler::lexer {
-namespace {
 std::string escape_text(std::string_view value) {
     constexpr std::string_view hex_digits = "0123456789abcdef";
     std::string escaped;
@@ -57,6 +56,7 @@ std::string escape_text(std::string_view value) {
     return escaped;
 }
 
+namespace {
 std::string display_path(const driver::Module& source) {
     const std::filesystem::path path(source.get_path());
     std::error_code error;

@@ -96,7 +96,17 @@ void lexer_checks() {
     check(tokens[15].type == lexer::TokenType::Char &&
               tokens[18].type == lexer::TokenType::CharLiteral,
           "type keyword and character literal must be distinct");
-    for (const auto& source : {"/*", "/*x*", "\"", "\"\\x\"", "\"\\uD800\"", "\"\\777\"", "@"}) {
+    module.set_buffer("'Ω' '\\u03a9' '\\n' '\\0' '\\U0001f600'");
+    lexer.tokenize(tokens);
+    check(!diagnostics.has_errors() && tokens.size() == 6, "valid character rejected");
+
+    module.set_buffer("class X\r\nint x");
+    lexer.tokenize_layout(tokens);
+    check(tokens[2].type == lexer::TokenType::Newline && tokens[2].column == 8 &&
+              tokens[2].offset == 7 && tokens[2].end_offset == 9,
+          "CRLF marker must begin at the visible end of line");
+
+    for (const auto& source : {"''", "'ab'", "/*", "/*x*", "\"", "\"\\x\"", "\"\\uD800\"", "\"\\777\"", "@"}) {
         driver::DiagnosticsEngine invalid;
         module.set_buffer(source);
         lexer::Lexer(module, invalid).tokenize(tokens);

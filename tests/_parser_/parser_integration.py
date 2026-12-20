@@ -27,7 +27,9 @@ class ParserIntegration(unittest.TestCase):
 
     def test_fixtures(self):
         for category, status in (("valid", 0), ("invalid", 1)):
-            for source in (FIXTURES / category).glob("*.optic"):
+            sources = sorted((FIXTURES / category).glob("*.optic"))
+            self.assertTrue(sources, f"Missing {category} parser fixtures")
+            for source in sources:
                 with self.subTest(source=source):
                     result = self.compile(source)
                     self.assertEqual(result.returncode, status, result.stderr)
@@ -159,6 +161,132 @@ class ParserIntegration(unittest.TestCase):
             "    while 1 < - 2 {}\n    x = 1 < {2: 3}\n}\n")
         result = self.compile(source)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_recover_missing_record_braces_before_function(self):
+        source = self.source("broken.optic", "class d\n    private int 2\n\n"
+                             "function main() {\n    f 1\n    ret 0\n}")
+        other = self.source("other.optic", 'function hello(name) { print("hello " + name) }')
+        result = self.compile(source, other)
+        self.assertEqual(result.returncode, 1)
+        errors = result.stderr.decode().split("Error: ")[1:]
+        expected = [
+            ("1:8", "Expected '{'"),
+            ("2:17", "Expected a variable name"),
+            ("4:1", "Expected '}'"),
+            ("5:7", "Expected an operator"),
+            ("6:5", "Did you mean 'return'?"),
+        ]
+        self.assertEqual(len(errors), len(expected), result.stderr)
+        for error, (position, message) in zip(errors, expected):
+            self.assertIn(f"{source}:{position}\n", error)
+            self.assertIn(message, error)
+        self.assertEqual(result.stdout.count(b"ModuleAST ["), 1)
+        self.assertIn(b"Function hello", result.stdout)
+
+    def test_return_annotation_and_ret_identifier(self):
+        source = self.source("valid.optic", "class Item { private int value }\n"
+                             "function compute(x: int) -> int { int ret = x + 1; return ret }\n"
+                             "function main() { return compute(1) }")
+        result = self.compile(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Function compute -> int", result.stdout)
+        self.assertIn(b"Function main @", result.stdout)
+
+    def test_misplaced_type_does_not_change_function_scope(self):
+        source = self.source("getint.optic", "function getint(int x) {\n\treturn x\n}\n")
+        other = self.source("hello.optic", "function hello(name) { print(name) }")
+        result = self.compile(source, other)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.count(b"Error:"), 1, result.stderr)
+        self.assertIn(b"getint.optic:1:17", result.stderr)
+        self.assertIn(b"x: int", result.stderr)
+        self.assertIn(b"Function hello", result.stdout)
+        self.assertNotIn(b"Function getint", result.stdout)
+
+    def test_recover_header_and_body_independently(self):
+        for header, error in (("function f(x:)", "Expected a type name"),
+                              ("function f(a", "after a parameter"),
+                              ("function f() ->", "Expected a type name"),
+                              ("int main()", "Expected 'function'")):
+            with self.subTest(header=header):
+                source = self.source("header.optic", header + " {\n int = 2\n return 1\n}\n"
+                                     "function g() { x 1 }")
+                result = self.compile(source)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.count(b"Error:"), 3, result.stderr)
+                self.assertIn(error.encode(), result.stderr)
+                self.assertIn(b"header.optic:2:6", result.stderr)
+                self.assertIn(b"header.optic:5:18", result.stderr)
+
+    def test_delimiter_recovery_preserves_outer_block(self):
+        for statement in ("x = {1 2}", "print(\n  1 2,\n  3\n )",
+                          "if x + ) { return 1 }", "for (i=0, i<3, i++) { print(i) }"):
+            with self.subTest(statement=statement):
+                source = self.source("block.optic", "function f() {\n " + statement +
+                                     "\n int = 2\n return 1\n}")
+                result = self.compile(source)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.count(b"Error:"), 2, result.stderr)
+                self.assertIn(b"Expected a variable name", result.stderr)
+
+    def test_module_call_context(self):
+        for expression in ("hello()", "os::print(1)", "a.b()", "1 + f()", "(f)()",
+                           "f()[0]", "arr[f()]", "[foo()]", 'f"{foo()}"'):
+            with self.subTest(expression=expression):
+                source = self.source("calls.optic", expression)
+                result = self.compile(source)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"not allowed at module scope", result.stderr)
+                for context in ("x = %s", "int x = %s", "function f() { %s }"):
+                    source.write_text(context % expression)
+                    result = self.compile(source)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_interpolation_positions_and_error_limit(self):
+        for text, column in (('f"hi {x + }"', 11), ('f"hi {a @ b}"', 9), ('f"hi }"', 6)):
+            source = self.source("strings.optic", text + "\n")
+            result = self.compile(source)
+            self.assertEqual(result.stderr.count(b"Error:"), 1, result.stderr)
+            self.assertIn(f"strings.optic:1:{column}\n".encode(), result.stderr)
+        source = self.source("strings.optic", r'string x = f"hi \q"')
+        result = self.compile(source)
+        self.assertEqual(result.stderr.count(b"Error:"), 1, result.stderr)
+        self.assertIn(b"Unknown string escape", result.stderr)
+        source = self.source("strings.optic", 'x = f"{x + }"\n' * 40)
+        result = self.compile(source)
+        self.assertEqual(result.stderr.count(b"Error:"), 32, result.stderr)
+        self.assertIn(b"strings.optic:32:12", result.stderr)
+
+    def test_operator_and_line_end_locations(self):
+        source = self.source("targets.optic", "function f() {\n  42 = x\n  ++1\n  2++\n}")
+        result = self.compile(source)
+        self.assertEqual(result.stderr.count(b"Error:"), 3, result.stderr)
+        for location in (b"2:6", b"3:3", b"4:4"):
+            self.assertIn(b"targets.optic:" + location + b"\n", result.stderr)
+        source.write_bytes(b"class X\r\n private int value\r\n}")
+        result = self.compile(source)
+        self.assertEqual(result.stderr.count(b"Error:"), 1, result.stderr)
+        self.assertIn(b"targets.optic:1:8", result.stderr)
+        self.assertIn(b"1 | class X\n  |        ^", result.stderr)
+
+    def test_ast_literals_are_escaped(self):
+        source = self.source("literal.optic", r'string x = "a\n\x1b"')
+        result = self.compile(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(rb'Literal StringLiteral "a\n\x1b"', result.stdout)
+        self.assertNotIn(b"\x1b", result.stdout)
+
+    def test_preprocessing_preserves_boundaries(self):
+        for source_text, error in (("function f() { import missing }", b"module scope"),
+                                   ("int x = 1 import missing", b"separator"),
+                                   ("macro M { import missing }\n", b"Macros are currently disabled")):
+            source = self.source("directives.optic", source_text + "\nfunction g() { int = 1 }")
+            result = self.compile(source)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr.count(b"Error:"), 2, result.stderr)
+            self.assertIn(error, result.stderr)
+            self.assertIn(b"Expected a variable name", result.stderr)
+            self.assertNotIn(b"Cannot open module", result.stderr)
 
     def test_unsupported_and_multiple_errors(self):
         source = self.source("bad.optic", "int = 1\nclass {}\nint = 2\n")

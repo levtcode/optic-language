@@ -3,6 +3,7 @@
    the declaration/expression ambiguities described in parser.md are separate. *)
 module       = { separator | declaration | expression, end }, EOF ;
 declaration  = function | record | alias | variables, end ;
+(* Calls within a module-level expression require an assignment or initializer. *)
 function     = "function", name, parameters, ["->", type], block ;
 parameters   = "(", [parameter, {",", parameter}, [","]], ")" ;
 parameter    = name, [":", type] ;
@@ -15,8 +16,9 @@ type_atom    = ["const"], named_type, ["[", type_argument, {",", type_argument},
                {"*"}, ["&"] ;
 named_type   = builtin | name, {"::", name} ;
 builtin      = "int" | "float" | "double" | "bool" | "string" | "char" | "void"
-             | "unsigned", {"long" | "short" | "int"} | "long", {"long" | "int"}
-             | "short", ["int"] | "array" | "vector" | "dict" | "tuple" ;
+             | "unsigned", [integer_width], ["int"] | integer_width, ["int"]
+             | "array" | "vector" | "dict" | "tuple" ;
+integer_width = "short" | "long", ["long"] ;
 type_argument = type | non_assignment_expression ;
 variables    = type_atom, name, ["=", expression], {",", name, ["=", expression]} ;
 block        = "{", {separator | statement}, "}" ;

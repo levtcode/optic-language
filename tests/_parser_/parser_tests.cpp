@@ -140,13 +140,13 @@ void casts_and_strings() {
     check(string && string->parts.size() == 4, "formatted string parts");
     check(string->parts[1]->span.begin == 17 && string->parts[1]->span.line == 1,
           "embedded expression original span");
-    valid("f\"{{value}} {call(\"nested\")}\"\n");
+    valid("text = f\"{{value}} {call(\"nested\")}\"\n");
     invalid("f\"value: {}\"");
     invalid("f\"value: {1 +}\"");
 }
 
 void separators() {
-    valid("int a = 1; int b = 2\na = a +\n  b\nprint(\n a,\n b\n)\n");
+    valid("int a = 1; int b = 2\na = a +\n  b\nfunction f() { print(\n a,\n b\n) }\n");
     valid("function f() { return\n  42\n}");
     Session s("function f() { return\n  42\n}");
     auto* f = dynamic_cast<ast::FunctionDecl*>(s.tree->statements[0].get());
@@ -158,7 +158,8 @@ void separators() {
 }
 
 void ambiguity_and_imports() {
-    valid("a * b + c\na & b | c\nscope::a * b + c\na * b(2)\n");
+    valid("a * b + c\na & b | c\nscope::a * b + c\nfunction f() { a * b(2) }\n");
+    invalid("Item *make() { return null }\nItem &get(x: Item) { return x }\n");
     Session ambiguous("a * b\nvalue = (Unknown) + x * y\n");
     check(ambiguous.tree != nullptr, "unresolved syntax must survive parsing");
     check(dynamic_cast<ast::AmbiguousStmt*>(ambiguous.tree->statements[0].get()),
@@ -194,6 +195,65 @@ void ambiguity_and_imports() {
           "alias binding identity");
     check(module->get_imports()[0].target == context.modules().find_module(root / "system.optic"),
           "alias points at wrong module");
+}
+
+void recovery_and_lookahead() {
+    for (const auto& source : {
+             "function f() { function g() { return 1 }\nreturn 2\n}",
+             "function f()\nreturn 1\n}",
+             "class X { public int value() { return 1 } }",
+             "class X { X() -> int {} }",
+             "int main() { return 0 }",
+             "function f() { x = {1 2}\nreturn x }",
+             "function f() { if x + )\n{ return 1 }\nreturn 2 }",
+             "function f() { if x + ) { foo() } else { bar() } }",
+             "function f() { a = [1, 2}\nreturn 0\n}",
+             "function f() { for (i=0, i<3, i++) { return i }\nreturn 0 }",
+             "function f() { x = f\"missing {x\"\nreturn 1 }",
+             "function f() { x = f\"{a + }\"\nreturn 1 }"}) {
+        Session session(source);
+        if (session.tree || session.diagnostics.error_count() != 1) {
+            std::cerr << source << '\n';
+            session.diagnostics.show_all();
+            check(false, "recovery generated secondary errors or accepted invalid syntax");
+        }
+    }
+
+    Session multiple("function f(int x, y:, bool z) { return x }\nint = 1");
+    check(!multiple.tree && multiple.diagnostics.error_count() == 4,
+          "parameter diagnostics must preserve later parameters and declarations");
+
+    Session interpolations(R"(string a = f"{x + } {y + }")");
+    check(!interpolations.tree && interpolations.diagnostics.error_count() == 2,
+          "each malformed interpolation should be diagnosed once");
+    Session unclosed("function f() {\n x = [1,2\n y 1\n return 0\n}");
+    check(!unclosed.tree && unclosed.diagnostics.error_count() == 2,
+          "unclosed index must preserve independent statements");
+
+    valid("function f(x) { (x)++; return (int)++x }");
+    valid("function f(x) { if (x) { return (int)\n x } }");
+    valid("function f(x) { return (vector[int])[x] }");
+    valid("string text = f\"result {a /* } */ + 1}\"");
+    valid("string text = f\"result {a // }\n + 1}\"");
+    valid("string text = f\"{f\"{a}\"}\"");
+    valid("unsigned long long int x\nshort int y");
+    invalid("long short int x");
+    invalid("unsigned int int x");
+    invalid("int::name x");
+
+    Session call("result = (fn)(x)");
+    check(call.tree != nullptr, "grouped callee rejected");
+    auto* statement = dynamic_cast<ast::ExprStmt*>(call.tree->statements.front().get());
+    auto* assignment = dynamic_cast<ast::AssignExpr*>(statement->expression.get());
+    check(assignment && dynamic_cast<ast::CallExpr*>(assignment->value.get()),
+          "grouped callee parsed as a cast");
+
+    // Repeated failed cast probes used to reparse the inner index exponentially.
+    std::string index = "0";
+    for (unsigned i = 0; i < 24; ++i) {
+        index = "(a[" + index + "] + 1)";
+    }
+    valid("function f() { return " + index + " }");
 }
 
 void errors_and_limits() {
@@ -260,5 +320,6 @@ int main() {
     casts_and_strings();
     separators();
     ambiguity_and_imports();
+    recovery_and_lookahead();
     errors_and_limits();
 }

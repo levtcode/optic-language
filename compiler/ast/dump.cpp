@@ -1,6 +1,5 @@
 #include "compiler/ast/dump.hpp"
 #include "compiler/lexer/lexer.hpp"
-#include <iomanip>
 #include <ostream>
 
 namespace optic::compiler::ast {
@@ -61,7 +60,7 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         label("Name " + name->name);
     } else if (const auto* literal = dynamic_cast<const LiteralExpr*>(&syntax_node)) {
         out << "Literal " << lexer::to_string_token(literal->kind) << ' '
-            << std::quoted(literal->value) << " @" << syntax_node.span.line << ':'
+            << '"' << lexer::escape_text(literal->value) << '"' << " @" << syntax_node.span.line << ':'
             << syntax_node.span.column << '\n';
     } else if (const auto* unary = dynamic_cast<const UnaryExpr*>(&syntax_node)) {
         label(std::string("Unary ") + lexer::to_string_token(unary->op));

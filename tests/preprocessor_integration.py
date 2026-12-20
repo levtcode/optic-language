@@ -169,7 +169,7 @@ class PreprocessorIntegration(unittest.TestCase):
         self.assertIn(b"Macros are currently disabled", result.stderr)
 
     def test_identifiers_are_not_expanded(self):
-        main = self.source("main.optic", "M.to_string()\n")
+        main = self.source("main.optic", "function main() { M.to_string() }\n")
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout, rb'Identifier +"M"')

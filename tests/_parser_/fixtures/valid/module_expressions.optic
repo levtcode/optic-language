@@ -1,0 +1,4 @@
+1 + 2
+int x = getint(2)
+y = getint(3) + 1
+function getint(x: int) { return x }

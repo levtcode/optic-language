@@ -18,7 +18,8 @@ void Lexer::tokenize_layout(std::vector<token_t>& tokens) {
         const auto newline = gap.find('\n');
 
         if (newline != std::string_view::npos) {
-            const auto offset = previous_end + newline;
+            const auto lf = previous_end + newline;
+            const auto offset = lf > previous_end && source[lf - 1] == '\r' ? lf - 1 : lf;
 
             while (scanned < offset) {
                 if (source[scanned++] == '\n') {
@@ -31,7 +32,7 @@ void Lexer::tokenize_layout(std::vector<token_t>& tokens) {
 
             tokens.emplace_back(TokenType::Newline, "", line, column);
             tokens.back().offset = offset;
-            tokens.back().end_offset = offset + 1;
+            tokens.back().end_offset = lf + 1;
         }
 
         tokens.push_back(token);

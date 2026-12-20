@@ -135,41 +135,103 @@ token_t Lexer::read_number() {
             loc.column};
 }
 
+bool is_scalar_character(std::string_view value) {
+    if (value.empty()) {
+        return false;
+    }
+
+    const auto lead = static_cast<unsigned char>(value[0]);
+    unsigned count = 1, code = lead;
+
+    if (lead >= 0xc2 && lead <= 0xdf) {
+        count = 2;
+        code = lead & 0x1f;
+    } else if (lead >= 0xe0 && lead <= 0xef) {
+        count = 3;
+        code = lead & 0x0f;
+    } else if (lead >= 0xf0 && lead <= 0xf4) {
+        count = 4;
+        code = lead & 0x07;
+    } else if (lead >= 0x80) {
+        return false;
+    }
+
+    if (value.size() != count) {
+        return false;
+    }
+
+    for (unsigned i = 1; i < count; ++i) {
+        const auto c = static_cast<unsigned char>(value[i]);
+
+        if ((c & 0xc0) != 0x80) {
+            return false;
+        }
+        code = (code << 6) | (c & 0x3f);
+    }
+
+    if ((count == 2 && code < 0x80) || (count == 3 && code < 0x800) ||
+        (count == 4 && code < 0x10000)) {
+        return false;
+    }
+
+    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+}
+
+std::size_t interpolation_end(std::string_view text, std::size_t begin) {
+    unsigned depth = 1;
+    for (auto i = begin; i < text.size(); ++i) {
+        const auto c = text[i];
+        if (text.substr(i, 2) == "/*") {
+            i = text.find("*/", i + 2);
+            if (i == text.npos) {
+                return text.npos;
+            }
+            ++i;
+        } else if (text.substr(i, 2) == "//") {
+            i = text.find('\n', i + 2);
+            if (i == text.npos) {
+                return text.npos;
+            }
+        } else if (c == '"' || c == '\'') {
+            const bool raw = c == '"' && i > begin && text[i - 1] == 'r' &&
+                             (i == begin + 1 || !alpha(static_cast<unsigned char>(text[i - 2])));
+            while (++i < text.size() && text[i] != c) {
+                if (!raw && text[i] == '\n') {
+                    return text.npos;
+                }
+                if (!raw && text[i] == '\\') {
+                    ++i;
+                }
+            }
+        } else if (c == '{') {
+            ++depth;
+        } else if (c == '}' && --depth == 0) {
+            return i;
+        }
+    }
+    return text.npos;
+}
+
 token_t Lexer::read_string(bool raw, bool formatted) {
     const auto loc = location;
     const auto quote = get();
+    const auto errors_before = diagnostic_engine.error_count();
     std::string value;
-    unsigned interpolation = 0;
-    int inner_quote = 0;
-
-    while (peek() != EOF && (peek() != quote || interpolation != 0)) {
-        if (formatted && interpolation != 0) {
-            const int c = get();
-            value += static_cast<char>(c);
-
-            if (inner_quote != 0) {
-                if (c == '\\' && peek() != EOF) {
-                    value += static_cast<char>(get());
-                } else if (c == inner_quote) {
-                    inner_quote = 0;
-                }
-            } else if (c == '"' || c == '\'') {
-                inner_quote = c;
-            } else if (c == '{') {
-                ++interpolation;
-            } else if (c == '}') {
-                --interpolation;
-            }
-            continue;
-        }
-
+    while (peek() != EOF && peek() != quote) {
         if (formatted && peek() == '{') {
             value += static_cast<char>(get());
 
             if (peek() == '{') {
                 value += static_cast<char>(get());
             } else {
-                interpolation = 1;
+                const auto end = interpolation_end(module.get_buffer(), pos);
+                // Leave unmatched braces to the parser. Continue normal quote
+                // handling so a malformed interpolation cannot eat later lines.
+                if (end != std::string_view::npos) {
+                    while (pos <= end) {
+                        value += static_cast<char>(get());
+                    }
+                }
             }
             continue;
         }
@@ -276,6 +338,10 @@ token_t Lexer::read_string(bool raw, bool formatted) {
 
     if (peek() == quote) {
         get();
+        if (quote == '\'' && diagnostic_engine.error_count() == errors_before &&
+            !is_scalar_character(value)) {
+            error(loc, "A character literal must contain one Unicode scalar.");
+        }
     } else {
         error(loc, "String not closed.");
     }

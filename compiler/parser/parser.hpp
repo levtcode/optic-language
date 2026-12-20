@@ -3,6 +3,7 @@
 
 #include "compiler/ast/ast.hpp"
 #include "compiler/parser/token_cursor.hpp"
+#include <unordered_map>
 #include <unordered_set>
 
 namespace optic::compiler::parser {
@@ -72,25 +73,32 @@ private:
     unsigned ambiguous_casts = 0;
 
     bool probing = false;
+    // A speculative type argument and the real expression can revisit the
+    // same opening parenthesis with different amounts of nesting available.
+    std::unordered_map<std::size_t, unsigned> rejected_cast_depth;
     std::unordered_set<std::string> type_names;
 
     // Token boundaries and error handling.
     void diagnose(const lexer::token_t&, const std::string& message);
+    void diagnose(const ast::SourceSpan&, const std::string& message);
     [[noreturn]] void fail(const std::string& message);
+    [[noreturn]] void fail_at(const lexer::token_t&, const std::string& message);
     const lexer::token_t& expect(lexer::TokenType type, const std::string& message);
     ast::SourceSpan span(const lexer::token_t& start) const;
 
     void skip_newlines();
     void skip_separators();
     void expect_statement_end();
-    void recover_statement();
+    void recover_statement(std::size_t begin);
 
     // Statements and declarations.
-    bool is_declaration_ahead();
+    enum class DeclarationKind { None, Variable, TypedFunction };
+    DeclarationKind declaration_ahead();
 
     ast::StmtPtr parse_statement(bool declarations = false);
-    std::unique_ptr<ast::Block> parse_block();
+    std::unique_ptr<ast::Block> parse_block(bool function_body = false);
     ast::StmtPtr parse_function(bool constructor = false);
+    void parse_parameters(ast::FunctionDecl& function);
     ast::StmtPtr parse_variable_declaration(bool end = true);
     ast::StmtPtr parse_if_statement();
     ast::StmtPtr parse_for_statement();
@@ -117,6 +125,7 @@ private:
 
     // Grammar predicates.
     static bool is_builtin_type(lexer::TokenType type);
+    static bool can_start_operand(lexer::TokenType type);
     static bool is_assignment_operator(lexer::TokenType type);
     static bool is_assignable(const ast::Expr& expression);
 };

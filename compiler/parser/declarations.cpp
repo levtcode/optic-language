@@ -7,57 +7,92 @@ using enum TokenType;
 ast::StmtPtr Parser::parse_function(bool constructor) {
     const auto start = cursor.peek();
 
-    if (!constructor) {
-        cursor.advance();
+    if (!constructor && !cursor.accept(Function)) {
+        // Recognize a C-style signature for recovery, keeping its body local.
+        parse_type(false);
+        const auto& name = cursor.peek();
+        diagnose(start, "Expected 'function' before '" + name.value +
+                            "'. Place an explicit return type after '->'.");
     }
 
     const auto name = expect(Identifier, "Expected a function name.").value;
     auto result = std::make_unique<ast::FunctionDecl>(span(start), name);
 
     result->constructor = constructor;
-    expect(LeftParen, "Expected '(' after the function name.");
-    {
-        SoftLines lines(*this);
-        skip_newlines();
-
-        if (!cursor.at(RightParen)) {
-            do {
-                skip_newlines();
-                const auto first = cursor.peek();
-                const auto parameter_name =
-                    expect(Identifier, "Expected a parameter name; use name: Type for annotations.")
-                        .value;
-
-                std::optional<ast::TypeRef> annotation;
-
-                if (cursor.accept(Colon)) {
-                    skip_newlines();
-                    annotation = parse_type();
-                }
-                result->parameters.push_back({span(first), parameter_name, std::move(annotation)});
-                skip_newlines();
-
-                if (!cursor.accept(Comma)) {
-                    break;
-                }
-                skip_newlines();
-
-                if (cursor.at(RightParen)) {
-                    break;
-                }
-            } while (true);
-        }
-        expect(RightParen, "Expected ')' after parameters.");
-    }
+    parse_parameters(*result);
 
     if (cursor.accept(Arrow)) {
+        if (constructor) {
+            diagnose(cursor.previous(), "A constructor cannot declare a return type.");
+        }
         skip_newlines();
         result->return_type = parse_type();
     }
 
-    result->body = parse_block();
+    result->body = parse_block(true);
     result->span = span(start);
     return result;
+}
+
+void Parser::parse_parameters(ast::FunctionDecl& function) {
+    expect(LeftParen, "Expected '(' after the function name.");
+    SoftLines lines(*this);
+    skip_newlines();
+
+    while (!cursor.at(RightParen)) {
+        if (cursor.at(LeftBrace) || cursor.at(Arrow) || cursor.at(EndOfFile)) {
+            fail("Expected ')' after parameters.");
+        }
+        const auto first = cursor.peek();
+        try {
+            // Recognize a misplaced type for diagnostics only. A bare name is generic.
+            if (is_builtin_type(first.type) || cursor.at(Const) ||
+                (cursor.at(Identifier) && type_names.contains(first.value) &&
+                 cursor.peek(1).type == Identifier)) {
+                const auto type = parse_type(false);
+                if (cursor.at(Identifier)) {
+                    const auto name = cursor.advance().value;
+                    const auto source = module.get_buffer();
+                    const auto spelling =
+                        source.substr(type.span.begin, type.span.end - type.span.begin);
+                    diagnose(first, "Expected a parameter name before its type. Use '" + name +
+                                        ": " + std::string(spelling) + "'.");
+                } else {
+                    fail_at(first, "Expected a parameter name. Use 'name: Type' for annotations.");
+                }
+            } else {
+                const auto name = expect(Identifier, "Expected a parameter name.").value;
+                skip_newlines();
+                std::optional<ast::TypeRef> annotation;
+                if (cursor.accept(Colon)) {
+                    annotation = parse_type();
+                }
+                function.parameters.push_back({span(first), name, std::move(annotation)});
+            }
+            skip_newlines();
+            if (!cursor.at(Comma) && !cursor.at(RightParen)) {
+                fail("Expected ',' or ')' after a parameter.");
+            }
+        } catch (const ParseError&) {
+            // Keep the body in function scope even when a parameter is malformed.
+            while (!cursor.at(Comma) && !cursor.at(RightParen)) {
+                if (cursor.at(LeftBrace) || cursor.at(Arrow) || cursor.at(Return) ||
+                    cursor.at(If) || cursor.at(WhileLoop) || cursor.at(ForLoop)) {
+                    return;
+                }
+                if (cursor.at(EndOfFile) || cursor.at(RightBrace) || cursor.at(Function) ||
+                    cursor.at(Class) || cursor.at(Struct) || cursor.at(Semicolon)) {
+                    throw;
+                }
+                cursor.advance();
+            }
+        }
+        if (!cursor.accept(Comma)) {
+            break;
+        }
+        skip_newlines();
+    }
+    expect(RightParen, "Expected ')' after parameters.");
 }
 
 ast::StmtPtr Parser::parse_variable_declaration(bool end) {
@@ -103,7 +138,7 @@ ast::StmtPtr Parser::parse_for_statement() {
         skip_newlines();
 
         if (!cursor.at(Semicolon)) {
-            if (is_declaration_ahead()) {
+            if (declaration_ahead() == DeclarationKind::Variable) {
                 result->initialization = parse_variable_declaration(false);
             } else {
                 const auto first = cursor.peek();
@@ -145,11 +180,20 @@ ast::StmtPtr Parser::parse_record() {
     const auto name = expect(Identifier, "Expected a class or struct name.").value;
     auto result = std::make_unique<ast::RecordDecl>(span(start), name, start.type == Class);
 
+    const auto& after_name = cursor.peek();
     skip_newlines();
-    expect(LeftBrace, "Expected '{' to begin the record.");
+    const bool opened = cursor.accept(LeftBrace);
+    if (!opened) {
+        diagnose(after_name, "Expected '{' after the record name.");
+    }
     skip_separators();
 
     while (!cursor.at(RightBrace) && !cursor.at(EndOfFile)) {
+        // Leave the next module declaration for the outer parser.
+        if (cursor.at(Class) || cursor.at(Struct) || (!opened && cursor.at(Function)) ||
+            (!opened && declaration_ahead() == DeclarationKind::TypedFunction)) {
+            break;
+        }
         const auto before = cursor.position();
 
         try {
@@ -161,7 +205,7 @@ ast::StmtPtr Parser::parse_record() {
 
             ast::StmtPtr declaration;
 
-            if (cursor.at(Function)) {
+            if (cursor.at(Function) || declaration_ahead() == DeclarationKind::TypedFunction) {
                 declaration = parse_function();
             } else if (cursor.at(Identifier) && cursor.peek().value == name &&
                        cursor.peek(1).type == LeftParen) {
@@ -173,7 +217,7 @@ ast::StmtPtr Parser::parse_record() {
             }
             result->members.push_back({visibility, std::move(declaration)});
         } catch (const ParseError&) {
-            recover_statement();
+            recover_statement(before);
         }
 
         if (cursor.position() == before) {
@@ -182,7 +226,9 @@ ast::StmtPtr Parser::parse_record() {
         skip_separators();
     }
 
-    expect(RightBrace, "Expected '}' to close the record.");
+    if (!cursor.accept(RightBrace)) {
+        diagnose(cursor.peek(), "Expected '}' to close the record.");
+    }
     result->span = span(start);
     return result;
 }

@@ -6,6 +6,19 @@ types or implement memory management. The grammar summary is in
 [grammar.ebnf](grammar.ebnf); executable examples are in
 `tests/_parser_/fixtures/valid/` and negative examples in `fixtures/invalid/`.
 
+## Functions and module scope
+
+Declare functions with `function`, including `function main() {}`. The return
+annotation follows the parameters and is optional. Parameters use `x` or
+`x: int`. The parser reports an error for a declaration such as `int main()`
+or a parameter such as `int x` and continues to check the body in function scope.
+
+Module scope accepts declarations, assignments and expressions such as
+`1 + 2`. Calls can supply values in initializers and assignments such as
+`int x = read()` or `x = read() + 1`. Put standalone calls, control flow and
+executable blocks inside functions. Debug mode can parse a module on its own
+without an entry point.
+
 ## Blocks, separators and multiline expressions
 
 Blocks **always use braces**. Indentation and tabs are visual only. The old

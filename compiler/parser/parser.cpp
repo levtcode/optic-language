@@ -6,6 +6,79 @@ namespace optic::compiler::parser {
 using lexer::TokenType;
 using enum TokenType;
 
+namespace {
+// An assignment consumes its result, including any calls within its value.
+// Walk the completed expression so speculative casts and declarations stay silent.
+const ast::CallExpr* unassigned_call(const ast::Expr& expr) {
+    if (const auto* call = dynamic_cast<const ast::CallExpr*>(&expr)) {
+        return call;
+    }
+    if (const auto* binary = dynamic_cast<const ast::BinaryExpr*>(&expr)) {
+        if (const auto* call = unassigned_call(*binary->left)) {
+            return call;
+        }
+        return unassigned_call(*binary->right);
+    }
+    if (const auto* index = dynamic_cast<const ast::IndexExpr*>(&expr)) {
+        if (const auto* call = unassigned_call(*index->object)) {
+            return call;
+        }
+        return unassigned_call(*index->index);
+    }
+    if (const auto* member = dynamic_cast<const ast::MemberExpr*>(&expr)) {
+        return unassigned_call(*member->object);
+    }
+    if (const auto* unary = dynamic_cast<const ast::UnaryExpr*>(&expr)) {
+        return unassigned_call(*unary->operand);
+    }
+    if (const auto* postfix = dynamic_cast<const ast::PostfixExpr*>(&expr)) {
+        return unassigned_call(*postfix->operand);
+    }
+    if (const auto* cast = dynamic_cast<const ast::CastExpr*>(&expr)) {
+        return unassigned_call(*cast->value);
+    }
+    if (const auto* unresolved = dynamic_cast<const ast::UnresolvedExpr*>(&expr)) {
+        return unassigned_call(*unresolved->provisional);
+    }
+    auto scan = [](const auto& items) -> const ast::CallExpr* {
+        for (const auto& item : items) {
+            if (const auto* call = unassigned_call(*item)) {
+                return call;
+            }
+        }
+        return nullptr;
+    };
+    if (const auto* collection = dynamic_cast<const ast::CollectionExpr*>(&expr)) {
+        return scan(collection->elements);
+    }
+    if (const auto* formatted = dynamic_cast<const ast::FormattedExpr*>(&expr)) {
+        return scan(formatted->parts);
+    }
+    if (const auto* allocation = dynamic_cast<const ast::NewExpr*>(&expr)) {
+        return scan(allocation->arguments);
+    }
+    return nullptr;
+}
+
+// Distinguish an illegal nested declaration from the next declaration
+// following a missing block terminator.
+bool has_enclosing_brace(TokenCursor cursor) {
+    unsigned nesting = 0;
+    while (!cursor.at(EndOfFile)) {
+        const auto token = cursor.advance().type;
+        if (token == LeftBrace) {
+            ++nesting;
+        } else if (token == RightBrace) {
+            if (nesting == 0) {
+                return true;
+            }
+            --nesting;
+        }
+    }
+    return false;
+}
+} // namespace
+
 Parser::Depth::Depth(Parser& parser)
     : parser(parser) {
     if (parser.depth >= max_nesting_depth) {
@@ -15,20 +88,27 @@ Parser::Depth::Depth(Parser& parser)
 }
 
 [[noreturn]] void Parser::fail(const std::string& message) {
-    if (probing) {
-        throw ParseError{};
-    }
+    fail_at(cursor.peek(), message);
+}
 
-    diagnose(cursor.peek(), message);
+[[noreturn]] void Parser::fail_at(const lexer::token_t& token, const std::string& message) {
+    diagnose(token, message);
     throw ParseError{};
 }
 
 void Parser::diagnose(const lexer::token_t& t, const std::string& message) {
+    diagnose(ast::SourceSpan{id, t.offset, t.end_offset, t.line, t.column}, message);
+}
+
+void Parser::diagnose(const ast::SourceSpan& t, const std::string& message) {
+    if (probing) {
+        throw ParseError{};
+    }
     const driver::SourceLocation loc{
         driver::SourceKind::BufferNoAST, module.get_path(), "", t.line, t.column};
     const auto source = module.get_buffer();
-    const auto text = t.offset <= t.end_offset && t.end_offset <= source.size()
-                          ? source.substr(t.offset, t.end_offset - t.offset)
+    const auto text = t.begin <= t.end && t.end <= source.size()
+                          ? source.substr(t.begin, t.end - t.begin)
                           : std::string_view{};
     diagnostics.report(loc,
                        "Error: " + message,
@@ -73,20 +153,88 @@ void Parser::expect_statement_end() {
     if (cursor.at(Newline) || cursor.at(RightBrace) || cursor.at(EndOfFile)) {
         return;
     }
+    if (can_start_operand(cursor.peek().type)) {
+        fail("Expected an operator between expressions or a statement separator.");
+    }
     fail("Expected a newline or ';' after the statement.");
 }
 
-void Parser::recover_statement() {
-    while (!cursor.at(EndOfFile) && !cursor.at(RightBrace)) {
-        // A damaged expression/block must not swallow the next declaration.
+void Parser::recover_statement(std::size_t begin) {
+    // Reconstruct the delimiters still open at the error. A collection's closing
+    // brace belongs to the failed statement, not to the surrounding block.
+    std::vector<TokenType> pending;
+    auto track = [&](TokenType type) {
+        if (type == LeftParen) {
+            pending.push_back(RightParen);
+        } else if (type == LeftBracket) {
+            pending.push_back(RightBracket);
+        } else if (type == LeftBrace) {
+            pending.push_back(RightBrace);
+        } else if (!pending.empty() && type == pending.back()) {
+            pending.pop_back();
+        }
+    };
+    for (const auto& token : cursor.slice(begin, cursor.position())) {
+        track(token.type);
+    }
+
+    const auto first = cursor.slice(begin, begin + 1).front().type;
+    const bool has_body = first == ForLoop || first == If || first == WhileLoop ||
+                          first == Function || first == Try || first == Catch ||
+                          first == Else || first == Class || first == Struct ||
+                          first == Public || first == Private || first == Protected;
+    std::optional<std::size_t> next_line;
+    while (!cursor.at(EndOfFile)) {
         if (cursor.at(Function) || cursor.at(Class) || cursor.at(Struct) || cursor.at(Alias)) {
             return;
         }
-        if (cursor.accept(Newline) || cursor.accept(Semicolon)) {
+        if (cursor.position() > begin && cursor.previous().type == Newline) {
+            if ((pending.empty() && !(has_body && cursor.at(LeftBrace))) ||
+                is_builtin_type(cursor.peek().type) || cursor.at(Const) ||
+                cursor.at(Return) || cursor.at(If) || cursor.at(WhileLoop) || cursor.at(ForLoop)) {
+                break;
+            }
+            if (!next_line) {
+                next_line = cursor.position();
+            }
+        }
+        if (cursor.at(RightBrace) && (pending.empty() || pending.back() != RightBrace)) {
+            // A mismatched '}' may have been used in place of ')' or ']'.
+            // Only consume it if there is another brace for the enclosing block.
+            if (!pending.empty() && cursor.previous().type != Newline) {
+                auto after = cursor;
+                after.advance();
+                if (has_enclosing_brace(after)) {
+                    cursor.advance();
+                    return;
+                }
+            }
+            break;
+        }
+        if (cursor.at(Semicolon) && !(first == ForLoop && !pending.empty())) {
+            break;
+        }
+        if (has_body && cursor.at(LeftBrace) && depth + 2 < max_nesting_depth) {
+            // A damaged header can still have a body with independent errors.
+            try {
+                parse_block();
+            } catch (const ParseError&) {
+                // A missing closing brace leaves the next declaration in the stream.
+            }
             return;
         }
-
-        cursor.advance();
+        const auto token = cursor.advance().type;
+        track(token);
+        if (pending.empty()) {
+            next_line.reset();
+            if (token == RightBrace || (token == Newline && !(has_body && cursor.at(LeftBrace)))) {
+                return;
+            }
+        }
+    }
+    // With no matching delimiter, resume at the first possible statement.
+    if (next_line) {
+        cursor.restore(*next_line);
     }
 }
 
@@ -124,7 +272,7 @@ std::unique_ptr<ast::ModuleAST> Parser::parse() {
             try {
                 result->statements.push_back(parse_statement(true));
             } catch (const ParseError&) {
-                recover_statement();
+                recover_statement(before);
             }
 
             if (cursor.position() == before) {
@@ -139,27 +287,40 @@ std::unique_ptr<ast::ModuleAST> Parser::parse() {
     return errors == 0 ? std::move(result) : nullptr;
 }
 
-std::unique_ptr<ast::Block> Parser::parse_block() {
+std::unique_ptr<ast::Block> Parser::parse_block(bool function_body) {
     Depth guard(*this);
-
-    // Newlines inside a block terminate its statements even if an enclosing expression
-    // has soft skip_newlines (e.g. collection literal containing a call).
     skip_newlines();
-
-    const auto start = expect(LeftBrace, "Expected '{' to begin a block; ':' blocks are not supported.");
+    const auto start = cursor.peek();
+    const bool opened = cursor.accept(LeftBrace);
+    if (!opened) {
+        const auto message = cursor.at(Colon)
+                                 ? "Expected '{' to begin a block. ':' blocks are not supported."
+                                 : "Expected '{' to begin a block.";
+        if (!function_body || cursor.at(Function) || cursor.at(Class) || cursor.at(Struct) ||
+            cursor.at(EndOfFile) || cursor.at(Semicolon)) {
+            fail(message);
+        }
+        diagnose(start, message);
+        cursor.accept(Colon);
+    }
     auto result = std::make_unique<ast::Block>(span(start));
     skip_separators();
 
     while (!cursor.at(RightBrace) && !cursor.at(EndOfFile)) {
         if (cursor.at(Function) || cursor.at(Class) || cursor.at(Struct)) {
-            fail("Expected '}' before the next module declaration.");
+            if (!opened) {
+                break;
+            }
+            if (!has_enclosing_brace(cursor)) {
+                fail("Expected '}' before the next module declaration.");
+            }
         }
         const auto before = cursor.position();
 
         try {
             result->statements.push_back(parse_statement());
         } catch (const ParseError&) {
-            recover_statement();
+            recover_statement(before);
         }
 
         if (cursor.position() == before) {
@@ -168,17 +329,25 @@ std::unique_ptr<ast::Block> Parser::parse_block() {
         skip_separators();
     }
 
-    expect(RightBrace, "Expected '}' to close the block.");
+    if (!cursor.accept(RightBrace) && opened) {
+        fail("Expected '}' to close the block.");
+    }
     result->span = span(start);
     return result;
 }
 
 ast::StmtPtr Parser::parse_if_statement() {
     Depth guard(*this);
+    const auto begin = cursor.position();
     const auto start = expect(If, "Expected 'if'.");
     auto result = std::make_unique<ast::IfStmt>(span(start));
-    result->condition = parse_expression();
-    result->then_branch = parse_block();
+    try {
+        result->condition = parse_expression();
+        result->then_branch = parse_block();
+    } catch (const ParseError&) {
+        // Keep a following else attached to this if after a malformed condition.
+        recover_statement(begin);
+    }
     skip_newlines();
 
     if (cursor.accept(Else)) {
@@ -198,6 +367,16 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
     Depth guard(*this);
     const auto start = cursor.peek();
 
+    if (cursor.at(RightBrace)) {
+        fail("Unmatched '}' at module scope.");
+    }
+    if (cursor.at(Else)) {
+        fail("Unexpected 'else' without a matching 'if'.");
+    }
+    if (cursor.at(Catch)) {
+        fail("Unexpected 'catch' without a matching 'try'.");
+    }
+
     if (declarations && (cursor.at(LeftBrace) || cursor.at(If) || cursor.at(WhileLoop) ||
                          cursor.at(ForLoop) || cursor.at(Try) || cursor.at(Return) ||
                          cursor.at(Throw) || cursor.at(Break) || cursor.at(Continue))) {
@@ -206,7 +385,7 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
 
     if (cursor.at(Function)) {
         if (!declarations) {
-            fail("Nested function declarations are not supported yet.");
+            diagnose(start, "Nested function declarations are not supported.");
         }
 
         return parse_function();
@@ -214,7 +393,7 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
 
     if (cursor.at(Class) || cursor.at(Struct)) {
         if (!declarations) {
-            fail("Record declarations must be at module scope.");
+            diagnose(start, "Record declarations must be at module scope.");
         }
 
         return parse_record();
@@ -282,7 +461,12 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
         return std::make_unique<ast::ContinueStmt>(location);
     }
 
-    if (is_declaration_ahead()) {
+    const auto declaration_kind = declaration_ahead();
+    if (declaration_kind == DeclarationKind::TypedFunction) {
+        return parse_function();
+    }
+
+    if (declaration_kind == DeclarationKind::Variable) {
         const bool unresolved_pointer = cursor.at(Identifier) && !type_names.contains(start.value);
 
         if (!unresolved_pointer) {
@@ -290,9 +474,9 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
         }
 
         const auto begin = cursor.position();
-        const auto end = cursor.position();
         const auto saved_probe = probing;
         auto declaration = parse_variable_declaration();
+        const auto end = cursor.position();
 
         cursor.restore(begin);
         probing = true;
@@ -316,9 +500,21 @@ ast::StmtPtr Parser::parse_statement(bool declarations) {
         return declaration;
     }
 
+    const auto begin = cursor.position();
     auto value = parse_expression();
     const auto location = span(start);
+    if (start.type == Identifier && cursor.position() == begin + 1 &&
+        start.value.size() >= 3 && std::string_view("return").starts_with(start.value) &&
+        can_start_operand(cursor.peek().type)) {
+        fail_at(start, "Unknown keyword '" + start.value + "'. Did you mean 'return'?");
+    }
     expect_statement_end();
+    if (declarations) {
+        if (const auto* call = unassigned_call(*value)) {
+            diagnose(call->span, "Standalone function calls are not allowed at module scope. "
+                                 "Assign the result or move the call inside a function.");
+        }
+    }
     return std::make_unique<ast::ExprStmt>(location, std::move(value));
 }
 

@@ -1,0 +1,2 @@
+function hello(name) { print(name) }
+hello("Optic")

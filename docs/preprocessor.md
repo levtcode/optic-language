@@ -102,8 +102,9 @@ Empty strings and escapes in the first character work. Normal quoted literals
 support standard escapes, one to three octal digits, one to two hexadecimal
 digits after `\x`, four after `\u` and eight after `\U`. Unicode escapes must
 be scalar values and are encoded as UTF-8. Octal escapes must fit in one byte.
-Single quotes produce `CharLiteral` tokens; double quotes produce `StringLiteral`
-tokens. Numeric values use `IntegerLiteral` and `FloatLiteral`; type keywords
+Single quotes enclose one Unicode scalar after escape decoding and produce a
+`CharLiteral` token. Double quotes produce `StringLiteral` tokens.
+Numeric values use `IntegerLiteral` and `FloatLiteral`. Type keywords
 retain `Int`, `Float`, `String` and `Char`. The parser can distinguish types from
 values without inspecting token text. Token kinds and debug names share the
 `tokens_types.def` definition list.

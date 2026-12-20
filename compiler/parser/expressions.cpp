@@ -54,8 +54,9 @@ int get_operator_precedence(TokenType token_type) {
             return 0;
     }
 }
+} // namespace
 
-bool can_start_operand(TokenType token_type) {
+bool Parser::can_start_operand(TokenType token_type) {
     switch (token_type) {
         case Identifier:
         case IntegerLiteral:
@@ -68,6 +69,11 @@ bool can_start_operand(TokenType token_type) {
         case RawString:
         case FString:
         case LeftParen:
+        case LeftBrace:
+        case LeftBracket:
+        case Increment:
+        case Decrement:
+        case Delete:
         case Plus:
         case Minus:
         case Star:
@@ -81,7 +87,6 @@ bool can_start_operand(TokenType token_type) {
             return false;
     }
 }
-} // namespace
 
 bool Parser::is_assignment_operator(TokenType token_type) {
     return get_operator_precedence(token_type) == 1;
@@ -144,6 +149,9 @@ ast::ExprPtr Parser::parse_binary_expression(int minimum_precedence) {
             skip_newlines();
         }
 
+        if (cursor.at(Pow)) {
+            fail("The '**' operator is not supported.");
+        }
         const auto operator_precedence = get_operator_precedence(cursor.peek().type);
 
         if (operator_precedence < minimum_precedence) {
@@ -161,7 +169,7 @@ ast::ExprPtr Parser::parse_binary_expression(int minimum_precedence) {
 
         if (is_assignment_operator(operator_token.type)) {
             if (!is_assignable(*left)) {
-                fail("Invalid assignment target.");
+                fail_at(operator_token, "Invalid assignment target.");
             }
 
             auto assign = std::make_unique<ast::AssignExpr>(location, std::move(left), std::move(right));
@@ -194,7 +202,7 @@ ast::ExprPtr Parser::parse_unary_expression() {
         auto operand = parse_unary_expression();
 
         if ((start.type == Increment || start.type == Decrement) && !is_assignable(*operand)) {
-            fail("Invalid increment/decrement target.");
+            fail_at(start, "Invalid increment/decrement target.");
         }
 
         const auto height = 1 + operand->height;
@@ -218,6 +226,11 @@ ast::ExprPtr Parser::try_parse_cast(const lexer::token_t& start) {
     // explicitly rather than assuming an unknown identifier is already a type.
     if (cursor.at(LeftParen)) {
         const auto saved_position = cursor.position();
+        const auto rejected = rejected_cast_depth.find(saved_position);
+        if (rejected != rejected_cast_depth.end() && depth >= rejected->second) {
+            return nullptr;
+        }
+        const auto saved_ambiguity = ambiguous_casts;
         const auto was_probing = probing;
         probing = true;
         std::optional<ast::TypeRef> cast_type;
@@ -232,8 +245,18 @@ ast::ExprPtr Parser::try_parse_cast(const lexer::token_t& start) {
             auto candidate = parse_type();
             skip_newlines();
 
-            if (cursor.accept(RightParen) && can_start_operand(cursor.peek().type)) {
-                cast_type = std::move(candidate);
+            if (cursor.accept(RightParen)) {
+                if (is_known_type) {
+                    skip_newlines();
+                }
+                // A grouped expression may be called, indexed, incremented or
+                // followed by the body of an if/while statement.
+                const bool postfix = cursor.at(LeftParen) || cursor.at(LeftBracket) ||
+                                     cursor.at(Increment) || cursor.at(Decrement);
+                if (is_known_type || (!postfix && !cursor.at(LeftBrace) &&
+                                      can_start_operand(cursor.peek().type))) {
+                    cast_type = std::move(candidate);
+                }
             }
         } catch (const ParseError&) {
             // A failed lookahead is expected; normal parsing reports real errors.
@@ -246,7 +269,7 @@ ast::ExprPtr Parser::try_parse_cast(const lexer::token_t& start) {
             const auto height = 1 + value->height;
             auto cast = std::make_unique<ast::CastExpr>(span(start), std::move(*cast_type), std::move(value));
 
-            cast->ambiguous = !is_known_type && 
+            cast->ambiguous = !is_known_type &&
                 (next == Plus || next == Minus || next == Star || next == BitAnd);
 
             if (cast->ambiguous) {
@@ -255,6 +278,8 @@ ast::ExprPtr Parser::try_parse_cast(const lexer::token_t& start) {
 
             return check_expression_height(std::move(cast), height);
         }
+        rejected_cast_depth[saved_position] = depth;
+        ambiguous_casts = saved_ambiguity;
         cursor.restore(saved_position);
     }
     return nullptr;
@@ -341,15 +366,15 @@ ast::ExprPtr Parser::parse_postfix_expression(const lexer::token_t& start) {
                 std::make_unique<ast::IndexExpr>(span(start), std::move(result), std::move(index)),
                 height);
         } else if (cursor.at(Increment) || cursor.at(Decrement)) {
-            const auto operator_token = cursor.advance().type;
+            const auto operator_token = cursor.advance();
 
             if (!is_assignable(*result)) {
-                fail("Invalid increment/decrement target.");
+                fail_at(operator_token, "Invalid increment/decrement target.");
             }
 
             const auto height = result->height + 1;
             result = check_expression_height(
-                std::make_unique<ast::PostfixExpr>(span(start), operator_token, std::move(result)),
+                std::make_unique<ast::PostfixExpr>(span(start), operator_token.type, std::move(result)),
                 height);
         } else {
             break;
@@ -450,8 +475,7 @@ ast::ExprPtr Parser::parse_primary_expression() {
         std::string value;
 
         while (true) {
-            if (cursor.accept(RawString)) {
-            }
+            cursor.accept(RawString);
             value += expect(StringLiteral, "Expected a string literal.").value;
             const auto saved_position = cursor.position();
             skip_newlines();
@@ -474,9 +498,15 @@ ast::ExprPtr Parser::parse_primary_expression() {
         case Null:
             cursor.advance();
             return std::make_unique<ast::LiteralExpr>(span(start), start.type, start.value);
+        case EndOfFile:
+            if (start.offset < module.get_buffer().size() && module.get_buffer()[start.offset] == '}') {
+                fail("Expected an expression before '}' in the formatted string.");
+            }
+            fail("Expected an expression before end of file.");
+        case Newline:
+            fail("Expected an expression before the end of the line.");
         default:
-            fail(std::string("Expected an expression; found ") +
-                 lexer::to_string_token(start.type) + ".");
+            fail("Expected an expression before '" + start.value + "'.");
     }
 }
 } // namespace optic::compiler::parser

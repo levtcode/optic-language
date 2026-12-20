@@ -7,6 +7,7 @@
 
 #include <iosfwd>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace optic::compiler::lexer {
@@ -42,5 +43,11 @@ private:
     void error(const driver::SourceLocation& loc, const std::string& message);
 };
 
+bool is_scalar_character(std::string_view value);
+
+// The lexer and parser must agree on braces inside comments and quoted literals.
+std::size_t interpolation_end(std::string_view text, std::size_t begin);
+
+std::string escape_text(std::string_view value);
 const char* to_string_token(TokenType type);
 } // namespace optic::compiler::lexer

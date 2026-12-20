@@ -154,33 +154,64 @@ void Preprocessor::filter_tokens(ModuleID id, std::span<const lexer::token_t> in
         const auto& token = input[cursor++];
 
         if (token.type == TokenType::Import) {
+            const bool nested = braces != 0 || parens != 0 || brackets != 0;
             const auto start = cursor;
+            const bool at_boundary = cursor == 1 || input[cursor - 2].type == TokenType::Newline ||
+                                     input[cursor - 2].type == TokenType::Semicolon ||
+                                     input[cursor - 2].type == TokenType::RightBrace;
 
             while (cursor + 1 < input.size() && input[cursor].line == token.line &&
                    input[cursor].type != TokenType::Semicolon &&
                    input[cursor].type != TokenType::Newline) {
+                if (nested && (input[cursor].type == TokenType::RightBrace ||
+                               input[cursor].type == TokenType::RightParen ||
+                               input[cursor].type == TokenType::RightBracket)) {
+                    break;
+                }
                 ++cursor;
             }
 
-            const auto arguments = input.subspan(start, cursor - start);
-
-            if (cursor + 1 < input.size() && input[cursor].type == TokenType::Semicolon) {
-                ++cursor;
-            }
-
-            if (braces != 0 || parens != 0 || brackets != 0) {
+            // Preserve closing delimiters and separators for parser recovery.
+            if (nested || !at_boundary) {
                 ++import_requests;
-                error(module, token, "Imports are only allowed at module scope.");
+                error(module, token, nested ? "Imports are only allowed at module scope."
+                                            : "Expected a statement separator before 'import'.");
                 continue;
             }
 
+            const auto arguments = input.subspan(start, cursor - start);
+            if (cursor + 1 < input.size() && input[cursor].type == TokenType::Semicolon) {
+                ++cursor;
+            }
             process_import_statement(id, token, arguments, depth);
             continue;
         }
 
         if (token.type == TokenType::Macro) {
             error(module, token, "Macros are currently disabled.");
-            break;
+            // Skip the disabled definition without evaluating directives inside it.
+            while (cursor + 1 < input.size() && input[cursor].type != TokenType::LeftBrace &&
+                   input[cursor].type != TokenType::Newline &&
+                   input[cursor].type != TokenType::Semicolon &&
+                   input[cursor].type != TokenType::RightBrace) {
+                ++cursor;
+            }
+            if (cursor + 1 < input.size() && input[cursor].type == TokenType::Newline &&
+                input[cursor + 1].type == TokenType::LeftBrace) {
+                ++cursor;
+            }
+            if (input[cursor].type == TokenType::LeftBrace) {
+                unsigned nesting = 0;
+                do {
+                    const auto type = input[cursor++].type;
+                    if (type == TokenType::LeftBrace) {
+                        ++nesting;
+                    } else if (type == TokenType::RightBrace) {
+                        --nesting;
+                    }
+                } while (nesting && cursor + 1 < input.size());
+            }
+            continue;
         }
 
         if (token.type == TokenType::LeftBrace) {
@@ -231,8 +262,6 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
             process(id, 0);
         }
     }
-
-    std::cout << "\n";
 
     if (!context.modules().topological_sort()) {
         context.diagnostics().report(

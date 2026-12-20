@@ -43,14 +43,23 @@ ast::TypeRef Parser::parse_type_atom() {
     const auto first = cursor.advance();
     std::string name = first.value;
 
-    // Retain multi-word integer types as a single syntactic name.
+    // Integer qualifiers have a fixed order and cannot be repeated arbitrarily.
     if (first.type == Unsigned || first.type == Long || first.type == Short) {
-        while (cursor.at(Int) || cursor.at(Long) || cursor.at(Short)) {
+        if (first.type == Unsigned && (cursor.at(Long) || cursor.at(Short))) {
             name += " " + cursor.advance().value;
+        }
+        if (cursor.at(Long) && cursor.previous().type == Long) {
+            name += " " + cursor.advance().value;
+        }
+        if (cursor.at(Int)) {
+            name += " " + cursor.advance().value;
+        }
+        if (cursor.at(Int) || cursor.at(Long) || cursor.at(Short) || cursor.at(Unsigned)) {
+            fail("Invalid combination of integer type specifiers.");
         }
     }
 
-    while (cursor.accept(Scope)) {
+    while (first.type == Identifier && cursor.accept(Scope)) {
         name += "::" + expect(Identifier, "Expected a qualified type name.").value;
     }
     ast::TypeRef result(span(start), name);
@@ -159,27 +168,50 @@ ast::TypeRef Parser::parse_type(bool union_allowed) {
     return result;
 }
 
-bool Parser::is_declaration_ahead() {
-    if (is_builtin_type(cursor.peek().type) || cursor.at(Const)) {
-        return true;
-    }
+// A named pointer or reference return type can also look like a * b() or a & b().
+static bool has_function_body(TokenCursor cursor) {
+    unsigned parentheses = 0;
+    do {
+        const auto token = cursor.advance().type;
+        if (token == EndOfFile) {
+            return false;
+        }
+        if (token == LeftParen) {
+            ++parentheses;
+        } else if (token == RightParen) {
+            --parentheses;
+        }
+    } while (parentheses);
 
-    if (!cursor.at(Identifier)) {
-        return false;
+    while (cursor.accept(Newline));
+    return cursor.at(LeftBrace);
+}
+
+Parser::DeclarationKind Parser::declaration_ahead() {
+    const bool explicit_type = is_builtin_type(cursor.peek().type) || cursor.at(Const);
+    if (!explicit_type && !cursor.at(Identifier)) {
+        return DeclarationKind::None;
     }
 
     const auto saved = cursor.position();
     const auto saved_probe = probing;
     probing = true;
-    bool result = false;
+    auto result = explicit_type ? DeclarationKind::Variable : DeclarationKind::None;
 
     try {
         auto candidate = parse_type(false);
 
         if (cursor.accept(Identifier)) {
             const auto next = cursor.peek().type;
-            result = next == Equal || next == Comma || next == Semicolon || next == Newline ||
-                     next == EndOfFile || next == RightBrace;
+            if (next == LeftParen) {
+                if (explicit_type || (!candidate.pointers && !candidate.reference) ||
+                    has_function_body(cursor)) {
+                    result = DeclarationKind::TypedFunction;
+                }
+            } else if (next == Equal || next == Comma || next == Semicolon || next == Newline ||
+                       next == EndOfFile || next == RightBrace) {
+                result = DeclarationKind::Variable;
+            }
         }
     } catch (const ParseError&) {
     }

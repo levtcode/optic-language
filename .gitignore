@@ -55,3 +55,4 @@
 
 # Optic files
 *.optic
+!tests/_parser_/fixtures/**/*.optic

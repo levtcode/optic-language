@@ -1,0 +1,3 @@
+function getint(int x) {
+    return x
+}
