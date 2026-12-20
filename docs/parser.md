@@ -188,6 +188,29 @@ A semantically invalid but syntactically well-formed program can therefore still
 pass Debug parsing. Build/Run continue to report the pending backend/runtime;
 this is not a claim that these programs can already execute.
 
+## Inspecting a syntax tree
+
+Both `opticc debug file.optic` and `optic debug file.optic --ast=tree` show a
+Unicode tree after the debug trace. Tree colors follow `--color-diagnostics`
+and use stdout terminal detection in automatic mode.
+
+The other formats write a single document to stdout in dependency-first order.
+Diagnostics go to stderr. A failed module is omitted and the command exits
+with an error even when other modules succeed.
+
+```sh
+opticc debug main.optic --ast=json > tree.json
+opticc debug main.optic --ast=dot > tree.dot
+opticc debug main.optic --ast=svg > tree.svg
+opticc debug main.optic --ast=html > tree.html
+```
+
+JSON exposes the inspection tree under `modules` with an ID, path and root
+for each module. Nodes include a kind, display label, role, children and a
+source span. Byte offsets are zero-based with an exclusive end. Lines and
+columns start at one. The standalone HTML viewer embeds the module sources for
+highlighting, search, folding and zoom. SVG generation works without Graphviz.
+
 ## Diagnostics and verification
 
 Errors go through `DiagnosticsEngine` with source identity. Recovery advances to

@@ -18,7 +18,7 @@ void CliTool::print_usage() {
               << "  --version        Show the toolchain version\n"
               << "  build <files>    Delegate compilation to opticc (code generation pending)\n"
               << "  run <files>      Delegate to opticc (execution pending)\n"
-              << "  debug <files>    Dump compiler configuration and tokens; not a debugger\n"
+              << "  debug <files>    Inspect tokens and syntax trees with --ast=<format>\n"
               << "  install          Package installation (not implemented)\n"
               << "  uninstall        Package removal (not implemented)\n"
               << "  test             Toolchain test command (not implemented)\n\n"

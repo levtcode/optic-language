@@ -28,12 +28,23 @@
 
 namespace optic::compiler::driver {
 
+static bool use_color(const std::string& mode, std::FILE* stream) {
+#ifdef _WIN32
+    const bool terminal = _isatty(_fileno(stream));
+#else
+    const bool terminal = isatty(fileno(stream));
+#endif
+    return mode == "enable" || (mode == "auto" && terminal);
+}
+
 void CompilerInstance::call_usage(bool help_manual) noexcept {
     (void)help_manual;
     std::printf("Usage: opticc <build|run|debug> [options] <files.optic>\n\n"
                 "  build    Analyze sources; native code generation is not implemented.\n"
                 "  run      Analyze sources; bytecode generation/runtime are not implemented.\n"
-                "  debug    Print compiler configuration, dependencies and preprocessed tokens.\n\n"
+                "  debug    Inspect compiler configuration, tokens and syntax trees.\n\n"
+                "  --ast=tree|json|dot|svg|html    Debug only. Default: tree.\n"
+                "      Other formats write a standalone document to stdout.\n"
                 "  --color-diagnostics=auto|enable|disable\n"
                 "  -Wall    Enable all warnings in diagnostic configuration.\n"
                 "  -g       Record the debug-information flag (backend pending).\n"
@@ -126,6 +137,22 @@ void CompilerInstance::cli_tooling(int argc, char** argv) noexcept {
             continue;
         }
 
+        if (arg == "--ast" || arg.starts_with("--ast=")) {
+            const auto format = arg == "--ast" ? std::string_view{} : arg.substr(6);
+            if (config.mode != CompilerMode::Debug) {
+                diagnostics.report(argument_location, "--ast requires debug mode.", "", "",
+                                   DiagnosticsLevel::Error);
+            } else if (format == "tree" || format == "json" || format == "dot" ||
+                       format == "svg" || format == "html") {
+                config.ast_format = format;
+            } else {
+                diagnostics.report(argument_location,
+                                   "Expected --ast=tree, json, dot, svg or html.", "", "",
+                                   DiagnosticsLevel::Error);
+            }
+            continue;
+        }
+
         std::size_t index = std::string::npos;
         const int match = optic::compiler::driver::match_compiler_arg(arg, &index);
 
@@ -204,7 +231,7 @@ void CompilerInstance::preprocess() noexcept {
         preprocessor::Preprocessor preprocessor(compiler_context);
         const bool success = preprocessor.run(config.input_files);
 
-        if (config.mode == CompilerMode::Debug) {
+        if (config.debug_trace()) {
             auto& modules = compiler_context.modules();
             modules.print(std::cout);
 
@@ -236,6 +263,8 @@ void CompilerInstance::parsing() noexcept {
 
     try {
         auto& modules = compiler_context.modules();
+        const auto& config = compiler_context.config();
+        std::vector<ast::ModuleView> views;
 
         for (const auto id : modules.compilation_order()) {
             const auto& module = *modules.get_module(id);
@@ -249,13 +278,20 @@ void CompilerInstance::parsing() noexcept {
                 if (module.state() != ModuleState::Ready) {
                     continue; // Recovery produces diagnostics, never a usable AST for failed input.
                 }
-                if (compiler_context.config().mode == CompilerMode::Debug) {
+                if (config.debug_trace()) {
                     std::cout << "\n----- AST: " << module.get_path() << " -----\n";
-                    ast::dump(*tree, std::cout);
+                    const auto& color =
+                        std::get<std::string>(config.options.at("--color-diagnostics"));
+                    ast::dump(*tree, std::cout, use_color(color, stdout));
+                } else if (config.mode == CompilerMode::Debug) {
+                    views.push_back({*tree, module});
                 }
 
                 trees.emplace(id, std::move(tree));
             }
+        }
+        if (config.mode == CompilerMode::Debug && !config.debug_trace()) {
+            ast::export_trees(views, config.ast_format, std::cout);
         }
     } catch (const std::exception& exception) {
         compiler_context.diagnostics().report({},
@@ -307,12 +343,7 @@ bool CompilerInstance::configure_diagnostics() noexcept {
         return false;
     }
 
-#ifdef _WIN32
-    const bool terminal = _isatty(_fileno(stderr));
-#else
-    const bool terminal = isatty(fileno(stderr));
-#endif
-    diagnostic_config.color_diagnostics = color == "enable" || (color == "auto" && terminal);
+    diagnostic_config.color_diagnostics = use_color(color, stderr);
     diagnostics.set_config(diagnostic_config);
 
     return true;
@@ -342,7 +373,7 @@ void CompilerInstance::run_compilation_phases() noexcept {
 }
 
 [[nodiscard]]
-int CompilerInstance::run(int argc, char* argv[], CompilerMode mode) noexcept {
+int CompilerInstance::run(int argc, char* argv[], CompilerMode mode, const char* executable) noexcept {
     auto& diagnostics = compiler_context.diagnostics();
 
     set_mode(mode);
@@ -362,7 +393,9 @@ int CompilerInstance::run(int argc, char* argv[], CompilerMode mode) noexcept {
         return EXIT_FAILURE;
     }
 
-    if (mode == CompilerMode::Debug) {
+    if (compiler_context.config().debug_trace()) {
+        std::cout << "[opticc] Executable: " << executable << "\n[opticc] Version: " << OPTIC_VERSION
+                  << "\n[opticc] Mode: debug\n\n";
         optic::compiler::driver::print_args(compiler_context.config());
     }
 

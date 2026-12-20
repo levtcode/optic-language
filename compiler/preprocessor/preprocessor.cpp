@@ -14,7 +14,7 @@ using namespace driver;
 using lexer::TokenType;
 
 void Preprocessor::trace(const std::string& message) const {
-    if (context.config().mode == CompilerMode::Debug) {
+    if (context.config().debug_trace()) {
         std::cout << "[preprocessor] " << message << '\n';
     }
 }
@@ -248,7 +248,7 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
     const auto errors_before = context.diagnostics().error_count();
     import_requests = imports_completed = lexical_tokens = 0;
 
-    if (context.config().mode == CompilerMode::Debug) {
+    if (context.config().debug_trace()) {
         std::cout << "\n---- PREPROCESSOR TRACING ----\n";
     }
     
@@ -270,7 +270,7 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
 
     const bool success = context.diagnostics().error_count() == errors_before;
 
-    if (context.config().mode == CompilerMode::Debug) {
+    if (context.config().debug_trace()) {
         std::cout << "\n----- PREPROCESSOR SUMMARY -----\n"
                   << "Result: " << (success ? "success" : "failed") << '\n'
                   << "Input files: " << input_files.size() << '\n'

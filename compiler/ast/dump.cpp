@@ -1,4 +1,4 @@
-#include "compiler/ast/dump.hpp"
+#include "compiler/ast/view.hpp"
 #include "compiler/lexer/lexer.hpp"
 #include <ostream>
 
@@ -10,7 +10,7 @@ std::string type_name(const TypeRef& type) {
 
     if (type.value_argument) {
         if (const auto* literal = dynamic_cast<const LiteralExpr*>(type.value_argument.get())) {
-            name += literal->value;
+            name += lexer::escape_text(literal->value);
         } else if (const auto* symbol = dynamic_cast<const NameExpr*>(type.value_argument.get())) {
             name += symbol->name;
         } else {
@@ -45,44 +45,42 @@ std::string type_name(const TypeRef& type) {
     return name;
 }
 
-void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
-    out << std::string(depth * 2, ' ');
-    auto child = [&](const auto& p) {
+Item node(const Node& syntax_node) {
+    Item result{"", syntax_node.span};
+    auto child = [&](const auto& p, std::string role = {}) {
         if (p) {
-            node(*p, out, depth + 1);
+            auto& item = result.children.emplace_back(node(*p));
+            item.role = std::move(role);
         }
     };
-    auto label = [&](const std::string& text) {
-        out << text << " @" << syntax_node.span.line << ':' << syntax_node.span.column << '\n';
-    };
+    auto label = [&](std::string text) { result.label = std::move(text); };
 
     if (const auto* name = dynamic_cast<const NameExpr*>(&syntax_node)) {
         label("Name " + name->name);
     } else if (const auto* literal = dynamic_cast<const LiteralExpr*>(&syntax_node)) {
-        out << "Literal " << lexer::to_string_token(literal->kind) << ' '
-            << '"' << lexer::escape_text(literal->value) << '"' << " @" << syntax_node.span.line << ':'
-            << syntax_node.span.column << '\n';
+        label(std::string("Literal ") + lexer::to_string_token(literal->kind) +
+              " \"" + lexer::escape_text(literal->value) + "\"");
     } else if (const auto* unary = dynamic_cast<const UnaryExpr*>(&syntax_node)) {
         label(std::string("Unary ") + lexer::to_string_token(unary->op));
         child(unary->operand);
     } else if (const auto* binary = dynamic_cast<const BinaryExpr*>(&syntax_node)) {
         label(std::string("Binary ") + lexer::to_string_token(binary->op));
-        child(binary->left);
-        child(binary->right);
+        child(binary->left, "Left");
+        child(binary->right, "Right");
     } else if (const auto* assignment = dynamic_cast<const AssignExpr*>(&syntax_node)) {
         label(std::string("Assign ") + lexer::to_string_token(assignment->op));
-        child(assignment->target);
-        child(assignment->value);
+        child(assignment->target, "Target");
+        child(assignment->value, "Value");
     } else if (const auto* member_access = dynamic_cast<const MemberExpr*>(&syntax_node)) {
         label(std::string(member_access->qualified ? "Qualified " : "Member ") +
               member_access->member);
         child(member_access->object);
     } else if (const auto* call = dynamic_cast<const CallExpr*>(&syntax_node)) {
         label("Call");
-        child(call->callee);
+        child(call->callee, "Callee");
 
         for (const auto& a : call->arguments) {
-            child(a);
+            child(a, "Argument");
         }
     } else if (const auto* ambiguous_statement = dynamic_cast<const AmbiguousStmt*>(&syntax_node)) {
         label("DeclarationOrExpression");
@@ -94,8 +92,8 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         child(unresolved_expression->provisional);
     } else if (const auto* index = dynamic_cast<const IndexExpr*>(&syntax_node)) {
         label("Index");
-        child(index->object);
-        child(index->index);
+        child(index->object, "Object");
+        child(index->index, "Index");
     } else if (const auto* postfix = dynamic_cast<const PostfixExpr*>(&syntax_node)) {
         label(std::string("Postfix ") + lexer::to_string_token(postfix->op));
         child(postfix->operand);
@@ -106,7 +104,7 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         label("New " + type_name(allocation->type));
 
         for (const auto& a : allocation->arguments) {
-            child(a);
+            child(a, "Argument");
         }
     } else if (const auto* formatted_string = dynamic_cast<const FormattedExpr*>(&syntax_node)) {
         label("FormattedString");
@@ -124,13 +122,13 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         }
     } else if (const auto* loop = dynamic_cast<const ForStmt*>(&syntax_node)) {
         label("For");
-        child(loop->initialization);
-        child(loop->condition);
+        child(loop->initialization, "Initialization");
+        child(loop->condition, "Condition");
 
         for (const auto& u : loop->updates) {
-            child(u);
+            child(u, "Update");
         }
-        child(loop->body);
+        child(loop->body, "Body");
     } else if (const auto* declaration_group = dynamic_cast<const DeclGroup*>(&syntax_node)) {
         label("Declarations");
 
@@ -143,19 +141,16 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         label(std::string(record->is_class ? "Class " : "Struct ") + record->name);
 
         for (const auto& m : record->members) {
-            if (!m.visibility.empty()) {
-                out << std::string((depth + 1) * 2, ' ') << "Visibility " << m.visibility << '\n';
-            }
-            child(m.declaration);
+            child(m.declaration, m.visibility);
         }
     } else if (const auto* try_statement = dynamic_cast<const TryStmt*>(&syntax_node)) {
         label("Try");
         child(try_statement->body);
 
         for (const auto& h : try_statement->handlers) {
-            out << std::string((depth + 1) * 2, ' ') << "Catch " << type_name(h.type) << " "
-                << h.name << '\n';
-            child(h.body);
+            Item handler{"Catch " + type_name(h.type) + " " + h.name, h.span};
+            handler.children.push_back(node(*h.body));
+            result.children.push_back(std::move(handler));
         }
     } else if (const auto* throw_statement = dynamic_cast<const ThrowStmt*>(&syntax_node)) {
         label("Throw");
@@ -168,24 +163,25 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
         }
     } else if (const auto* variable = dynamic_cast<const VariableDecl*>(&syntax_node)) {
         label("Variable " + variable->name + ": " + type_name(variable->type));
-        child(variable->initializer);
+        child(variable->initializer, "Initializer");
     } else if (const auto* function = dynamic_cast<const FunctionDecl*>(&syntax_node)) {
         label(std::string(function->constructor ? "Constructor " : "Function ") + function->name +
               (function->return_type ? " -> " + type_name(*function->return_type) : ""));
         for (const auto& p : function->parameters) {
-            out << std::string((depth + 1) * 2, ' ') << "Parameter " << p.name << ": "
-                << (p.type ? type_name(*p.type) : "<inferred>") << '\n';
+            result.children.emplace_back(
+                "Parameter " + p.name + ": " + (p.type ? type_name(*p.type) : "<inferred>"),
+                p.span);
         }
-        child(function->body);
+        child(function->body, "Body");
     } else if (const auto* if_statement = dynamic_cast<const IfStmt*>(&syntax_node)) {
         label("If");
-        child(if_statement->condition);
-        child(if_statement->then_branch);
-        child(if_statement->else_branch);
+        child(if_statement->condition, "Condition");
+        child(if_statement->then_branch, "Then");
+        child(if_statement->else_branch, "Else");
     } else if (const auto* loop = dynamic_cast<const WhileStmt*>(&syntax_node)) {
         label("While");
-        child(loop->condition);
-        child(loop->body);
+        child(loop->condition, "Condition");
+        child(loop->body, "Body");
     } else if (const auto* return_statement = dynamic_cast<const ReturnStmt*>(&syntax_node)) {
         label("Return");
         child(return_statement->value);
@@ -197,14 +193,67 @@ void node(const Node& syntax_node, std::ostream& out, unsigned depth) {
     } else if (dynamic_cast<const ContinueStmt*>(&syntax_node)) {
         label("Continue");
     }
+    return result;
+}
+
+void print_tree(const Item& item, std::ostream& out, bool color, const std::string& prefix,
+                bool last, bool root = false) {
+    out << prefix;
+    if (!root) {
+        out << (last ? "└── " : "├── ");
+    }
+    if (!item.role.empty()) {
+        out << item.role << " · ";
+    }
+    if (color) {
+        out << "\033[" << item.ansi() << "m";
+    }
+    out << item.label;
+    if (color) {
+        out << "\033[0m";
+    }
+    if (!root) {
+        out << " @" << item.span.line << ':' << item.span.column;
+    }
+    out << '\n';
+
+    const auto indent = root ? prefix : prefix + (last ? "    " : "│   ");
+    for (std::size_t i = 0; i < item.children.size(); ++i) {
+        print_tree(item.children[i], out, color, indent, i + 1 == item.children.size());
+    }
 }
 } // namespace
 
-void dump(const ModuleAST& module, std::ostream& out) {
-    out << "ModuleAST [" << module.module << "]\n";
-
-    for (const auto& statement : module.statements) {
-        node(*statement, out, 1);
+int Item::ansi() const {
+    const auto kind = label.substr(0, label.find(' '));
+    if (kind == "Name" || kind == "Member" || kind == "Qualified") {
+        return 93;
     }
+    if (kind == "Literal") {
+        return 92;
+    }
+    if (kind == "Binary" || kind == "Unary" || kind == "Assign" || kind == "Postfix") {
+        return 91;
+    }
+    if (kind == "Parameter" || kind == "Alias" || kind == "Cast") {
+        return 94;
+    }
+    if (kind == "Function" || kind == "Class" || kind == "Struct" ||
+        kind == "Variable" || kind == "Constructor") {
+        return 95;
+    }
+    return 96;
+}
+
+Item inspect(const ModuleAST& module) {
+    Item root{"ModuleAST [" + std::to_string(module.module) + "]", {module.module, 0, 0, 1, 1}};
+    for (const auto& statement : module.statements) {
+        root.children.push_back(node(*statement));
+    }
+    return root;
+}
+
+void dump(const ModuleAST& module, std::ostream& out, bool color) {
+    print_tree(inspect(module), out, color, "", true, true);
 }
 } // namespace optic::compiler::ast

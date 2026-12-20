@@ -1,5 +1,7 @@
 """Exercise parser/module ownership and syntax through the real compiler process."""
 from pathlib import Path
+import json
+import xml.etree.ElementTree as ET
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,53 @@ class ParserIntegration(unittest.TestCase):
     def compile(self, *files, mode="debug"):
         return subprocess.run([str(OPTICC), mode, "--color-diagnostics=disable", *map(str, files)],
                               capture_output=True, timeout=10)
+
+    def test_default_and_explicit_tree(self):
+        main = self.source("main.optic", "function main() { print(1 + 2) }")
+        default = self.compile(main)
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertEqual(default.stdout, self.compile(main, "--ast=tree").stdout)
+        self.assertIn("└── Function main".encode(), default.stdout)
+        self.assertIn("├── Callee · Name print".encode(), default.stdout)
+        self.assertNotIn(b"\x1b", default.stdout)
+        colored = self.compile(main, "--color-diagnostics=enable")
+        self.assertIn(b"\x1b[95mFunction main", colored.stdout)
+        for option in ("--ast=other", "--ast", "--ast="):
+            self.assertEqual(self.compile(main, option).returncode, 1)
+        self.assertIn(b"requires debug", self.compile(main, "--ast=json", mode="build").stderr)
+
+    def test_ast_documents(self):
+        dep = self.source("dep.optic", "function identity(x) { return x }")
+        text = 'import dep\nfunction main() { print("</script> & Ω") }'
+        main = self.source("main.optic", text)
+        def document(fmt):
+            result = self.compile(main, "--ast=" + fmt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"[opticc]", result.stdout)
+            self.assertNotIn(b"\x1b", result.stdout)
+            return result.stdout.decode()
+
+        modules = json.loads(document("json"))["modules"]
+        self.assertEqual([m["path"] for m in modules], [str(dep), str(main)])
+        function = modules[1]["root"]["children"][0]
+        self.assertEqual(function["kind"], "Function")
+        span = function["span"]
+        self.assertEqual(text.encode()[span["begin"]:span["end"]].decode(), text.splitlines()[1])
+        dot = document("dot")
+        self.assertTrue(dot.startswith("digraph Optic"))
+        self.assertIn("n0 -> n1", dot)
+        svg = ET.fromstring(document("svg"))
+        self.assertIn("</script> & Ω", "".join(svg.itertext()))
+        html = document("html")
+        data = html.split('id="data">', 1)[1].split('</script>', 1)[0]
+        self.assertEqual(json.loads(data)["modules"][1]["source"], text)
+        self.assertEqual(html.count("</script>"), 2)
+
+        broken = self.source("broken.optic", "function bad(int x) { return x }")
+        result = self.compile(broken, dep, "--ast=json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"x: int", result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["modules"]), 1)
 
     def test_fixtures(self):
         for category, status in (("valid", 0), ("invalid", 1)):

@@ -37,6 +37,7 @@ add_library(optic_frontend STATIC
     compiler/parser/expressions.cpp
     compiler/parser/strings.cpp
     compiler/ast/dump.cpp
+    compiler/ast/export.cpp
     compiler/preprocessor/preprocessor.cpp
     compiler/preprocessor/imports.cpp
 )

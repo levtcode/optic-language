@@ -37,6 +37,12 @@ struct TargetMachineInfo {
 
 struct CompilerConfig {
     CompilerMode mode = CompilerMode::Build;
+    std::string ast_format = "tree";
+
+    bool debug_trace() const noexcept {
+        return mode == CompilerMode::Debug && ast_format == "tree";
+    }
+
     std::vector<std::string> input_files; // probably delete this to optimize memory
 
     std::unordered_map<std::string, ArgValue> options = {
@@ -147,7 +153,7 @@ private:
 public:
     /// Analyze argc compiler arguments. argv excludes the program name and mode.
     /// Debug succeeds after frontend inspection; Build/Run fail until a backend exists.
-    [[nodiscard]] int run(int argc, char** argv, CompilerMode) noexcept;
+    [[nodiscard]] int run(int argc, char** argv, CompilerMode, const char* executable = "opticc") noexcept;
     [[noreturn]] void stop(bool core_dump = false) noexcept;
 
     static void call_usage(bool help_manual = false) noexcept;

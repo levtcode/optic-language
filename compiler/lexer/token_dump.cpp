@@ -13,7 +13,19 @@ std::string escape_text(std::string_view value) {
     constexpr std::string_view hex_digits = "0123456789abcdef";
     std::string escaped;
 
-    for (const unsigned char character : value) {
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const unsigned char character = value[i];
+        // Byte escapes such as \xFF can decode to invalid UTF-8. Keep dumps
+        // readable and valid in Unicode terminals and serialized documents.
+        if (character >= 128) {
+            const unsigned length = character < 0xe0 ? 2 : character < 0xf0 ? 3 : 4;
+            const auto scalar = value.substr(i, length);
+            if (is_scalar_character(scalar)) {
+                escaped += scalar;
+                i += length - 1;
+                continue;
+            }
+        }
         switch (character) {
             case '\\':
                 escaped += "\\\\";
@@ -43,7 +55,7 @@ std::string escape_text(std::string_view value) {
                 escaped += "\\v";
                 break;
             default:
-                if (character < 0x20 || character == 0x7f) {
+                if (character < 0x20 || character >= 0x7f) {
                     escaped += "\\x";
                     escaped += hex_digits[character >> 4];
                     escaped += hex_digits[character & 0x0f];
