@@ -4,6 +4,7 @@
 #include "module.hpp"
 
 #include <algorithm>
+#include <format>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -12,6 +13,11 @@
 namespace optic::compiler::driver {
 Module::Module(std::string filename)
     : path(std::move(filename)) {}
+
+std::string Module::display_name(terminal::Style style, ModuleID id) const {
+    const auto prefix = id ? style.paint(terminal::accent, std::format("[{}] ", id)) : "";
+    return prefix + style.paint(terminal::name, terminal::display_path(get_path()));
+}
 
 std::string ModuleGraph::path_key(const std::filesystem::path& path) {
     std::error_code error;
@@ -143,7 +149,7 @@ bool ModuleGraph::topological_sort() {
     return true;
 }
 
-void ModuleGraph::print(std::ostream& out) const {
+void ModuleGraph::print(std::ostream& out, terminal::Style style) const {
     std::map<ModuleID, std::vector<ModuleID>> dependents;
     std::size_t edges = 0, ready = 0, failed = 0;
 
@@ -157,59 +163,66 @@ void ModuleGraph::print(std::ostream& out) const {
         }
     }
 
-    out << "\n----- MODULE DEPENDENCIES -----\n"
-        << "Modules: " << modules.size() << ", edges: " << edges << ", ready: " << ready
-        << ", failed: " << failed << '\n';
+    out << style.section("Module Dependencies")
+        << "  " << terminal::quantity(modules.size(), "module") << " · "
+        << terminal::quantity(edges, "edge")
+        << (style.width < 48 ? "\n  " : " · ")
+        << style.paint(terminal::success, std::format("{} ready", ready)) << " · "
+        << style.paint(failed ? terminal::failure : terminal::dim, std::format("{} failed", failed))
+        << '\n';
 
-    auto print_ids = [&](const std::vector<ModuleID>& ids) {
-        out << '[';
-
-        for (std::size_t i = 0; i < ids.size(); ++i) {
-            if (i) {
-                out << ", ";
-            }
-            out << ids[i];
+    auto reference = [&](ModuleID id) {
+        return get_module(id)->display_name(style, id);
+    };
+    auto links = [&](std::string_view label, const std::vector<ModuleID>& ids, bool last) {
+        out << style.paint(terminal::dim, last ? "  └── " : "  ├── ");
+        if (ids.empty()) {
+            out << std::format("{:<17}", label) << style.paint(terminal::dim, "—");
+        } else {
+            out << label;
         }
-        out << ']';
+        out << '\n';
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            out << style.paint(terminal::dim, last ? "      " : "  │   ")
+                << style.paint(terminal::dim, i + 1 == ids.size() ? "└── " : "├── ")
+                << reference(ids[i]) << '\n';
+        }
     };
 
     for (const auto& [id, module] : modules) {
-        const char* state = "loaded";
-
+        out << "\n  " << style.paint(terminal::accent, "◆ ") << reference(id) << "  ";
         switch (module->state()) {
             case ModuleState::Loaded:
+                out << "loaded";
                 break;
             case ModuleState::Processing:
-                state = "processing";
+                out << "processing";
                 break;
             case ModuleState::Ready:
-                state = "ready";
+                out << style.paint(terminal::success, "✓ ready");
                 break;
             case ModuleState::Failed:
-                state = "failed";
+                out << style.paint(terminal::failure, "✗ failed");
                 break;
         }
-        out << "Module [" << id << "]: " << module->get_path() << '\n'
-            << "  State: " << state << "\n  Source bytes: " << module->get_buffer().size()
-            << "\n  Output tokens (excluding EOF): "
-            << (module->tokens.empty() ? 0 : module->tokens.size() - 1) << "\n  Dependencies: ";
-
-        print_ids(module->dependencies);
-        out << "\n  Imported by: ";
-        print_ids(dependents[id]);
-        out << '\n';
+        out << '\n' << style.paint(terminal::dim, "  ├── ") << "Source size      "
+            << terminal::quantity(module->get_buffer().size(), "byte") << '\n'
+            << style.paint(terminal::dim, "  ├── ") << "Output tokens    "
+            << module->token_count() << '\n';
+        links("Dependencies", module->dependencies, false);
+        links("Imported by", dependents[id], true);
     }
 
-    out << "Dependency-first order: ";
-    print_ids(ordered_modules);
-    out << '\n';
-
-    for (std::size_t i = 0; i < ordered_modules.size(); ++i) {
-        out << "  " << i + 1 << ". [" << ordered_modules[i] << "] "
-            << get_module(ordered_modules[i])->get_path() << '\n';
+    if (!ordered_modules.empty()) {
+        out << '\n' << style.subsection("Compilation order") << '\n';
     }
-
-    out << "Order describes accepted edges; failed modules are parsed only for diagnostics.\n";
-    out << "\n";
+    for (const auto id : ordered_modules) {
+        out << style.paint(terminal::dim, "    → ") << reference(id) << '\n';
+    }
+    if (failed) {
+        out << style.paint(terminal::dim,
+                           "  Order describes accepted edges.\n"
+                           "  Failed modules are parsed only for diagnostics.\n");
+    }
 }
 } // namespace optic::compiler::driver

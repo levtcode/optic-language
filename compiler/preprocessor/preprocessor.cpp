@@ -5,6 +5,7 @@
 #include "compiler/driver/compiler_instance.hpp"
 #include "compiler/lexer/lexer.hpp"
 
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -13,15 +14,17 @@ namespace optic::compiler::preprocessor {
 using namespace driver;
 using lexer::TokenType;
 
-void Preprocessor::trace(const std::string& message) const {
+void Preprocessor::trace(const std::string& message, terminal::Color tone, bool last) const {
     if (context.config().debug_trace()) {
-        std::cout << "[preprocessor] " << message << '\n';
+        const auto style = context.config().debug_style;
+        const auto prefix = terminal::repeat("│   ", trace_depth) + (last ? "└── " : "├── ");
+        std::cout << "  " << style.paint(terminal::dim, prefix) << style.paint(tone, message) << '\n';
     }
 }
 
 void Preprocessor::error(const Module& module, const lexer::token_t& token, const std::string& message) {
-    trace("Failed at " + module.get_path() + ":" + std::to_string(token.line) + ":" +
-          std::to_string(token.column) + ": " + message);
+    trace(std::format("✗ @{}:{} {}", token.line, token.column, lexer::escape_text(message)),
+          terminal::failure);
 
     const SourceLocation loc{SourceKind::BufferNoAST, module.get_path(), "", token.line, token.column};
     context.diagnostics().report(
@@ -37,12 +40,12 @@ ModuleID Preprocessor::load(const std::filesystem::path& path, const SourceLocat
     auto& graph = context.modules();
 
     if (const auto existing = graph.find_module(path); existing != invalid_module_id) {
-        trace("Reusing module [" + std::to_string(existing) + "]: " + graph.get_module(existing)->get_path());
+        trace(std::format("Reusing module [{}]", existing), terminal::accent);
         return existing;
     }
 
     auto fail = [&](const std::string& message) {
-        trace("Load failed for " + path.generic_string() + ": " + message);
+        trace("✗ Load failed: " + lexer::escape_text(message), terminal::failure);
         context.diagnostics().report(loc, "Error: " + message, "", "", DiagnosticsLevel::Error);
         return invalid_module_id;
     };
@@ -72,23 +75,19 @@ ModuleID Preprocessor::load(const std::filesystem::path& path, const SourceLocat
     auto module = std::make_unique<Module>(ModuleGraph::path_key(path));
     module->set_buffer(std::move(buffer));
 
-    const auto id = graph.add_module(std::move(module));
-    trace("Loaded module [" + std::to_string(id) + "]: " + graph.get_module(id)->get_path() + " (" +
-          std::to_string(graph.get_module(id)->get_buffer().size()) + " bytes)");
-
-    return id;
+    return graph.add_module(std::move(module));
 }
 
 bool Preprocessor::process(ModuleID id, std::size_t depth) {
     auto& module = *context.modules().get_module(id);
 
     if (module.state() == ModuleState::Ready) {
-        trace("Already processed module [" + std::to_string(id) + "]: " + module.get_path());
+        trace(std::format("✓ Already processed module [{}]", id), terminal::success);
         return true;
     }
 
     if (module.state() == ModuleState::Failed) {
-        trace("Already failed module [" + std::to_string(id) + "]: " + module.get_path());
+        trace(std::format("✗ Already failed module [{}]", id), terminal::failure);
         return false;
     }
 
@@ -98,8 +97,11 @@ bool Preprocessor::process(ModuleID id, std::size_t depth) {
         return false;
     }
 
-    trace("Processing module [" + std::to_string(id) + "] at import depth " +
-          std::to_string(depth) + ": " + module.get_path());
+    if (context.config().debug_trace()) {
+        trace("→ Loading " + module.display_name(context.config().debug_style, id));
+        ++trace_depth;
+        trace("Source  " + terminal::quantity(module.get_buffer().size(), "byte"));
+    }
 
     module.set_state(ModuleState::Processing);
 
@@ -115,9 +117,12 @@ bool Preprocessor::process(ModuleID id, std::size_t depth) {
     const bool success = context.diagnostics().error_count() == errors_before;
     module.set_state(success ? ModuleState::Ready : ModuleState::Failed);
 
-    trace(std::string(success ? "Processed" : "Failed") + " module [" + std::to_string(id) + "]: " +
-          std::to_string(module.get_tokens().size() - 1) + " output tokens (excluding EOF), " +
-          std::to_string(module.get_dependencies().size()) + " dependencies");
+    if (context.config().debug_trace()) {
+        trace(std::format("{} [{}] · {}", success ? "✓ Processed" : "✗ Failed",
+                          id, terminal::quantity(module.token_count(), "token")),
+              success ? terminal::success : terminal::failure, true);
+        --trace_depth;
+    }
 
     return success;
 }
@@ -129,15 +134,14 @@ void Preprocessor::tokenize_module(ModuleID id, std::vector<lexer::token_t>& inp
     lexer::Lexer(module, context.diagnostics()).tokenize_layout(input);
     lexical_tokens += input.size() - 1;
 
-    trace("Lexed module [" + std::to_string(id) + "]: " + std::to_string(input.size() - 1) +
-          " tokens (excluding EOF)");
+    trace("Lexed   " + terminal::quantity(input.size() - 1, "token"));
 
     auto& output = module.get_tokens();
     output.clear();
 
     if (context.diagnostics().error_count() != errors_before) {
         trace("Lexing reported errors for module [" + std::to_string(id) +
-              "]; retaining recoverable tokens for parsing.");
+              "]; retaining recoverable tokens for parsing.", terminal::failure);
     }
 }
 
@@ -248,12 +252,12 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
     const auto errors_before = context.diagnostics().error_count();
     import_requests = imports_completed = lexical_tokens = 0;
 
+    const auto style = context.config().debug_style;
     if (context.config().debug_trace()) {
-        std::cout << "\n---- PREPROCESSOR TRACING ----\n";
+        std::cout << style.section("Preprocessor Tracing")
+                  << style.paint(terminal::accent, "  ◆ Starting preprocessing") << '\n';
+        trace("Imports enabled · macros disabled", terminal::dim);
     }
-    
-    trace("Starting preprocessing: " + std::to_string(input_files.size()) +
-          " input files; imports and module analysis active; macros disabled.");
 
     for (const auto& path : input_files) {
         const auto id = load(path, {SourceKind::Stdin, "", "", 0, 0});
@@ -271,16 +275,23 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
     const bool success = context.diagnostics().error_count() == errors_before;
 
     if (context.config().debug_trace()) {
-        std::cout << "\n----- PREPROCESSOR SUMMARY -----\n"
-                  << "Result: " << (success ? "success" : "failed") << '\n'
-                  << "Input files: " << input_files.size() << '\n'
-                  << "Loaded modules: " << context.modules().size() << '\n'
-                  << "Import requests: " << import_requests << '\n'
-                  << "Successful imports: " << imports_completed << '\n'
-                  << "Failed imports: " << import_requests - imports_completed << '\n'
-                  << "Lexical tokens (excluding EOF): " << lexical_tokens << '\n'
-                  << "New errors: " << context.diagnostics().error_count() - errors_before << '\n'
-                  << "\n";
+        trace(success ? "✓ Preprocessing completed" : "✗ Preprocessing failed",
+              success ? terminal::success : terminal::failure, true);
+        std::cout << style.section("Preprocessor Summary")
+                  << (success ? style.paint(terminal::success, "  ✓ Success")
+                              : style.paint(terminal::failure, "  ✗ Failed")) << "\n\n";
+        auto row = [&](std::string_view label, std::size_t count, bool problem = false) {
+            const auto color = problem ? (count ? terminal::failure : terminal::dim) : terminal::accent;
+            std::cout << std::format("  {:<19}", label) << style.paint(terminal::dim, " │ ")
+                      << style.paint(color, std::format("{:>4}", count)) << '\n';
+        };
+        row("Input files", input_files.size());
+        row("Loaded modules", context.modules().size());
+        row("Import requests", import_requests);
+        row("Successful imports", imports_completed);
+        row("Failed imports", import_requests - imports_completed, true);
+        row("Lexical tokens", lexical_tokens);
+        row("New errors", context.diagnostics().error_count() - errors_before, true);
     }
 
     return success;

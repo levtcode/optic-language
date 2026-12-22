@@ -4,6 +4,7 @@
 #pragma once
 
 #include "compiler/driver/diagnostics_engine.hpp"
+#include "common/terminal.hpp"
 #include "compiler/lexer/tokens.hpp"
 
 #include <cstdint>
@@ -41,6 +42,8 @@ public:
         return path.generic_string();
     }
 
+    std::string display_name(terminal::Style style, ModuleID id) const;
+
     std::string_view get_buffer() const noexcept {
         return buffer;
     }
@@ -51,6 +54,10 @@ public:
 
     const std::vector<lexer::token_t>& get_tokens() const noexcept {
         return tokens;
+    }
+
+    std::size_t token_count() const noexcept {
+        return tokens.size() - (!tokens.empty() && tokens.back().type == lexer::TokenType::EndOfFile);
     }
 
     const std::vector<ModuleID>& get_dependencies() const noexcept {
@@ -124,7 +131,7 @@ public:
         return modules.size();
     }
 
-    void print(std::ostream& out) const;
+    void print(std::ostream& out, terminal::Style style = {}) const;
 
 private:
     std::map<ModuleID, std::unique_ptr<Module>> modules;

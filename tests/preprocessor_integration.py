@@ -28,7 +28,7 @@ class PreprocessorIntegration(unittest.TestCase):
                               cwd=self.root, capture_output=True, timeout=10)
 
     def test_dependency_order_and_aliases(self):
-        leaf = self.source("lib/leaf.optic", "leaf_value\n")
+        self.source("lib/leaf.optic", "leaf_value\n")
         mid = self.source("mid.optic", 'import lib.leaf\nmid_value\n')
         main = self.source("main.optic", 'import "mid";\nimport "lib/leaf.optic";\nimport "./mid.optic";\nmain_value\n')
         result = self.run_compiler(main, mid)
@@ -38,16 +38,17 @@ class PreprocessorIntegration(unittest.TestCase):
             self.assertEqual(result.stdout.count(value), 1)
         self.assertLess(result.stdout.index(values[0]), result.stdout.index(values[1]))
         self.assertLess(result.stdout.index(values[1]), result.stdout.index(values[2]))
-        self.assertNotIn(b"  Import  ", result.stdout)
+        self.assertNotRegex(result.stdout, r"│ Import +│".encode())
+        self.assertIn("│   │   ├── → Loading [3] lib/leaf.optic".encode(), result.stdout)
         self.assertEqual(result.stdout.count(b"EndOfFile"), 3)
-        self.assertIn(str(leaf).encode(), result.stdout)
+        self.assertIn(b"[3] lib/leaf.optic", result.stdout)
 
     def test_relative_to_importer_and_spaces(self):
         self.source("folder with spaces/dep.optic", "dependency\n")
         main = self.source("folder with spaces/main.optic", 'import "dep.optic"\nmain\n')
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb'Identifier +"dependency"')
+        self.assertRegex(result.stdout, r'Identifier +│ "dependency"'.encode())
 
     def test_cycle_and_self_import_are_errors(self):
         a = self.source("a.optic", 'import "b.optic"\n')
@@ -73,9 +74,9 @@ class PreprocessorIntegration(unittest.TestCase):
         main = self.source("main.optic", '// import missing\n/* import missing */\n"import missing /"\nidentifier_1/2')
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb'4:1 +Identifier +"identifier_1"')
-        self.assertRegex(result.stdout, rb'Slash +"/"')
-        self.assertRegex(result.stdout, rb'StringLiteral +"import missing /"')
+        self.assertRegex(result.stdout, r'4:1 +│ Identifier +│ "identifier_1"'.encode())
+        self.assertRegex(result.stdout, r'Slash +│ "/"'.encode())
+        self.assertRegex(result.stdout, r'StringLiteral +│ "import missing /"'.encode())
         empty = self.source("empty.optic", "")
         self.assertEqual(self.run_compiler(empty).returncode, 0)
         end = self.source("end.optic", "/* comment */")
@@ -88,7 +89,7 @@ class PreprocessorIntegration(unittest.TestCase):
         main = self.source("main.optic", 'import "dep.optic"\nimport "alias.optic"\n')
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(re.findall(rb'Identifier +"only_once"', result.stdout)), 1)
+        self.assertEqual(len(re.findall(r'Identifier +│ "only_once"'.encode(), result.stdout)), 1)
 
     def test_directories_and_special_files_are_rejected(self):
         (self.root / "directory.optic").mkdir()
@@ -117,20 +118,21 @@ class PreprocessorIntegration(unittest.TestCase):
             with self.subTest(files=files):
                 result = self.run_compiler(*files)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(b"[opticc] Mode: debug", result.stdout)
-                self.assertIn(b"[preprocessor] Imported " + str(dep).encode(), result.stdout)
+                self.assertIn("opticc · debug".encode(), result.stdout)
+                edge = "[1] → [2]" if files[0] == main else "[2] → [1]"
+                self.assertEqual(result.stdout.count(f"✓ Imported {edge}".encode()), 2)
                 self.assertIn(b"Reusing module", result.stdout)
                 self.assertIn(b"Already processed module", result.stdout)
-                self.assertIn(b"Import requests: 2", result.stdout)
-                self.assertIn(b"Successful imports: 2", result.stdout)
-                self.assertIn(b"Failed imports: 0", result.stdout)
-                self.assertIn(b"Modules: 2, edges: 1, ready: 2, failed: 0", result.stdout)
-                self.assertIn(b"Imported by:", result.stdout)
-                self.assertIn(b"Dependency-first order:", result.stdout)
-                self.assertEqual(len(re.findall(rb'Identifier +"dependency"', result.stdout)), 1)
+                self.assertRegex(result.stdout, r"Import requests +│ +2\n".encode())
+                self.assertRegex(result.stdout, r"Successful imports +│ +2\n".encode())
+                self.assertRegex(result.stdout, r"Failed imports +│ +0\n".encode())
+                self.assertIn("2 modules · 1 edge · 2 ready · 0 failed".encode(), result.stdout)
+                self.assertIn(b"Imported by", result.stdout)
+                self.assertIn(b"Compilation order", result.stdout)
+                self.assertEqual(len(re.findall(r'Identifier +│ "dependency"'.encode(), result.stdout)), 1)
         for mode in ("build", "run"):
             result = self.run_compiler(main, dep, mode=mode)
-            for marker in (b"[opticc]", b"[preprocessor]", b"PREPROCESSOR SUMMARY", b"MODULE DEPENDENCIES"):
+            for marker in (b"Optic Compiler", b"Preprocessor Tracing", b"Preprocessor Summary", b"Module Dependencies"):
                 self.assertNotIn(marker, result.stdout)
 
     def test_debug_graph_is_visible_when_preprocessing_fails(self):
@@ -138,21 +140,23 @@ class PreprocessorIntegration(unittest.TestCase):
         main = self.source("main.optic", 'import good\nimport missing\n')
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(b"Result: failed", result.stdout)
+        self.assertIn("✗ Failed".encode(), result.stdout)
         self.assertIn(b"Load failed", result.stdout)
-        self.assertIn(b"Modules: 2, edges: 1, ready: 1, failed: 1", result.stdout)
-        self.assertIn(b"Successful imports: 1", result.stdout)
-        self.assertIn(b"Failed imports: 1", result.stdout)
+        self.assertIn("✗ Debug failed".encode(), result.stdout)
+        self.assertIn("1 error · 0 warnings".encode(), result.stdout)
+        self.assertIn("2 modules · 1 edge · 1 ready · 1 failed".encode(), result.stdout)
+        self.assertRegex(result.stdout, r"Successful imports +│ +1\n".encode())
+        self.assertRegex(result.stdout, r"Failed imports +│ +1\n".encode())
         self.assertIn(b"Token dump skipped", result.stdout)
         self.assertNotIn(b"Representation", result.stdout)
         missing = self.run_compiler("absent.optic")
-        self.assertIn(b"Modules: 0, edges: 0", missing.stdout)
-        self.assertIn(b"Result: failed", missing.stdout)
+        self.assertIn("0 modules · 0 edges".encode(), missing.stdout)
+        self.assertIn("✗ Failed".encode(), missing.stdout)
         self.source("a.optic", 'import b\n')
         self.source("b.optic", 'import a\n')
         cycle = self.run_compiler("a.optic")
         self.assertIn(b"Import cycle", cycle.stderr)
-        self.assertIn(b"ready: 0, failed: 2", cycle.stdout)
+        self.assertIn("0 ready · 2 failed".encode(), cycle.stdout)
         self.assertIn(b"Order describes accepted edges", cycle.stdout)
 
     def test_macros_are_disabled_without_evaluation(self):
@@ -172,13 +176,13 @@ class PreprocessorIntegration(unittest.TestCase):
         main = self.source("main.optic", "function main() { M.to_string() }\n")
         result = self.run_compiler(main)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb'Identifier +"M"')
-        self.assertRegex(result.stdout, rb'Identifier +"to_string"')
+        self.assertRegex(result.stdout, r'Identifier +│ "M"'.encode())
+        self.assertRegex(result.stdout, r'Identifier +│ "to_string"'.encode())
         self.assertNotIn(b"PREPROCESSOR MACROS", result.stdout)
 
     def test_debug_mode_is_independent_of_build_configuration(self):
         main = self.source("main.optic", "hello")
-        self.assertIn(b"MODULE DEPENDENCIES", self.run_compiler(main).stdout)
+        self.assertIn(b"Module Dependencies", self.run_compiler(main).stdout)
         result = self.run_compiler(main, mode="build")
         self.assertNotIn(b"Representation", result.stdout)
         self.assertIn(b"not implemented", result.stderr)

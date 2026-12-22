@@ -1,5 +1,7 @@
 #include "compiler/ast/view.hpp"
+#include "common/terminal.hpp"
 #include "compiler/lexer/lexer.hpp"
+#include <format>
 #include <ostream>
 
 namespace optic::compiler::ast {
@@ -198,22 +200,25 @@ Item node(const Node& syntax_node) {
 
 void print_tree(const Item& item, std::ostream& out, bool color, const std::string& prefix,
                 bool last, bool root = false) {
-    out << prefix;
+    const terminal::Style style{color};
     if (!root) {
-        out << (last ? "└── " : "├── ");
+        out << style.paint(terminal::dim, prefix + (last ? "└── " : "├── "));
     }
     if (!item.role.empty()) {
-        out << item.role << " · ";
+        out << style.paint(terminal::dim, item.role + " · ");
     }
-    if (color) {
-        out << "\033[" << item.ansi() << "m";
+    const std::string_view label = item.label;
+    auto split = label.size();
+    if (label.starts_with("Variable ") || label.starts_with("Function ")) {
+        const std::string_view separator = label.starts_with("Variable ") ? ": " : " -> ";
+        if (const auto pos = label.find(separator); pos != label.npos) {
+            split = pos + separator.size();
+        }
     }
-    out << item.label;
-    if (color) {
-        out << "\033[0m";
-    }
+    out << style.paint(item.ansi(), label.substr(0, split))
+        << style.paint(terminal::type, label.substr(split));
     if (!root) {
-        out << " @" << item.span.line << ':' << item.span.column;
+        out << style.paint(terminal::dim, std::format(" @{}:{}", item.span.line, item.span.column));
     }
     out << '\n';
 
@@ -227,22 +232,22 @@ void print_tree(const Item& item, std::ostream& out, bool color, const std::stri
 int Item::ansi() const {
     const auto kind = label.substr(0, label.find(' '));
     if (kind == "Name" || kind == "Member" || kind == "Qualified") {
-        return 93;
+        return terminal::name;
     }
     if (kind == "Literal") {
-        return 92;
+        return terminal::literal;
     }
     if (kind == "Binary" || kind == "Unary" || kind == "Assign" || kind == "Postfix") {
-        return 91;
+        return terminal::operation;
     }
     if (kind == "Parameter" || kind == "Alias" || kind == "Cast") {
-        return 94;
+        return terminal::type;
     }
     if (kind == "Function" || kind == "Class" || kind == "Struct" ||
         kind == "Variable" || kind == "Constructor") {
-        return 95;
+        return terminal::declaration;
     }
-    return 96;
+    return terminal::accent;
 }
 
 Item inspect(const ModuleAST& module) {

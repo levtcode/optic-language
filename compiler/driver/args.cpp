@@ -6,9 +6,11 @@
  */
 
 #include "compiler/driver/args.hpp"
+#include "common/text.hpp"
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -34,59 +36,45 @@ std::string option_value(const ArgValue& value) {
     return out.str();
 }
 
-void print_settings(const std::string& heading,
-                    const std::string& value_heading,
+void print_settings(terminal::Style style, std::string_view heading,
+                    std::string_view value_heading, std::size_t value_width,
                     const std::map<std::string, std::string>& settings) {
-    auto name_width = minimum_name_width;
-
+    auto width = minimum_name_width;
     for (const auto& [name, value] : settings) {
-        name_width = std::max(name_width, name.size());
+        width = std::max(width, name.size());
     }
 
-    std::cout << "\n  " << heading << "\n"
-              << "    Name" << std::string(name_width - 4, ' ') << "  " << value_heading << "\n"
-              << "    " << std::string(name_width, '-') << "  "
-              << std::string(value_heading == "State" ? 8 : value_heading.size(), '-') << "\n";
-              
+    const auto bar = style.paint(terminal::dim, " │ ");
+    std::cout << '\n' << style.subsection(heading) << "\n    "
+              << style.paint(terminal::accent, std::format("{:<{}}", "Name", width)) << bar
+              << style.paint(terminal::accent, value_heading) << "\n    "
+              << style.table_rule({width, value_width}) << '\n';
     for (const auto& [name, value] : settings) {
-        std::cout << "    " << name << std::string(name_width - name.size(), ' ') << "  " << value
-                  << "\n";
+        std::cout << "    " << std::format("{:<{}}", name, width) << bar << value << '\n';
     }
 }
 } // namespace
 
-void print_args_files(const std::vector<std::string>& files) {
-    std::cout << "  Input files\n";
-
-    for (const auto& file : files) {
-        std::cout << "    " << file << "\n";
-    }
-}
-
-void print_args_options(const std::unordered_map<std::string, ArgValue>& options) {
-    std::map<std::string, std::string> rows;
-
-    for (const auto& [name, value] : options) {
-        rows.emplace(name, option_value(value));
-    }
-    print_settings("Options", "Value", rows);
-}
-
-void print_args_flags(const std::unordered_map<std::string, bool>& flags) {
-    std::map<std::string, std::string> rows;
-
-    for (const auto& [name, enabled] : flags) {
-        rows.emplace(name, enabled ? "enabled" : "disabled");
-    }
-    print_settings("Flags", "State", rows);
-    std::cout << "\n";
-}
-
 void print_args(const CompilerConfig& config) {
-    std::cout << "\n----- COMPILER CONFIGURATION -----\n";
-    print_args_files(config.input_files);
-    print_args_options(config.options);
-    print_args_flags(config.flags);
+    const auto style = config.debug_style;
+    const auto& files = config.input_files;
+    std::cout << style.section("Compiler Configuration")
+              << style.subsection(std::format("Input files ({})", files.size())) << '\n';
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        std::cout << style.paint(terminal::dim, i + 1 == files.size() ? "    └── " : "    ├── ")
+                  << style.paint(terminal::name, text::escape_path(files[i])) << '\n';
+    }
+
+    std::map<std::string, std::string> options, flags;
+    for (const auto& [name, value] : config.options) {
+        options.emplace(name, style.paint(terminal::declaration, option_value(value)));
+    }
+    for (const auto& [name, enabled] : config.flags) {
+        flags.emplace(name, enabled ? style.paint(terminal::success, "● enabled")
+                                    : style.paint(terminal::dim, "○ disabled"));
+    }
+    print_settings(style, "Options", "Value", 7, options);
+    print_settings(style, "Flags", "State", 10, flags);
 }
 
 int match_compiler_arg(const std::string_view& arg, size_t* index) {

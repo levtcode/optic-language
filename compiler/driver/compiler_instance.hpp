@@ -38,6 +38,7 @@ struct TargetMachineInfo {
 struct CompilerConfig {
     CompilerMode mode = CompilerMode::Build;
     std::string ast_format = "tree";
+    terminal::Style debug_style;
 
     bool debug_trace() const noexcept {
         return mode == CompilerMode::Debug && ast_format == "tree";
@@ -140,7 +141,7 @@ private:
     bool configure_diagnostics() noexcept;
     void run_compilation_phases() noexcept;
 
-    void cli_tooling(int argc, char** argv) noexcept;
+    void cli_tooling(int argc, char** argv, const char* executable) noexcept;
     void preprocess() noexcept;
     void parsing() noexcept;
     void semantic_analize() noexcept;
@@ -156,7 +157,7 @@ public:
     [[nodiscard]] int run(int argc, char** argv, CompilerMode, const char* executable = "opticc") noexcept;
     [[noreturn]] void stop(bool core_dump = false) noexcept;
 
-    static void call_usage(bool help_manual = false) noexcept;
+    static void call_usage(const char* argv0);
 
     void set_mode(const CompilerMode mode);
     void add_file(const std::string file);

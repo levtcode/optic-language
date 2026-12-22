@@ -29,7 +29,8 @@ and `-C Debug` for CTest. `cmake --build build --target optic` builds only the
 coordinator; `--target opticc` builds only the compiler. Disable test targets
 with `-DBUILD_TESTING=OFF`.
 
-`optic_frontend` is an internal static library shared by the compiler and C++
+Both executables link `optic_common` for terminal formatting, Unicode text and
+executable discovery. `optic_frontend` is an internal static library shared by the compiler and C++
 contract tests. The coordinator does not link it. This library does not implement
 the future runtime-language parser; the dormant macro implementation contains a private preprocessing
 grammar.
@@ -52,6 +53,19 @@ they also sit beside each other (in the configuration directory where applicable
 The standalone compiler uses `opticc <build|run|debug> [options] <files.optic>`.
 Use `optic debug --help` or `opticc --help` to inspect compiler arguments.
 
+Both `--help` and `--version` show a Unicode banner with the tool name, version,
+mode and absolute executable path. The coordinator identifies itself as
+`Optic Toolchain` and the compiler as `Optic Compiler`. Compiler-specific help
+uses the compiler banner. Redirected output retains the banner without ANSI
+colors, including the multi-line version output.
+
+The debug trace shows one banner matching the command the user ran. For
+`optic debug` the coordinator sets `OPTIC_DEBUG_LAUNCHER=optic` in the child
+environment so the compiler can render the toolchain banner. Direct
+`opticc debug` uses the compiler banner. In both cases `Executable` identifies
+the compiler binary that processed the files. Standalone AST exports omit
+the banner.
+
 Examples:
 
 ```sh
@@ -63,9 +77,13 @@ opticc debug -- -filename.optic
 `--` terminates compiler option parsing. An empty argument is rejected. Repeated
 flags enable the flag once rather than toggling it. `--name=value` parses the
 value after `=` and validates its type against the declared option.
-`--color-diagnostics` accepts `auto`, `enable`, or `disable`; the configuration
-records this choice, but the current diagnostic renderer does not implement
-ANSI colors or terminal-based automatic selection. `-Wall` updates diagnostic
+`--color-diagnostics` controls ANSI colors for diagnostics and the debug tree
+trace. The default `auto` checks stdout and stderr independently, so redirecting
+the trace to a file leaves it free of ANSI escapes. Use `enable` to force color
+or `disable` to keep Unicode without color. Standalone AST exports stay free of
+terminal formatting in all three modes.
+
+`-Wall` updates diagnostic
 configuration; warning coverage still depends on frontend implementation. `-g`
 is recorded for a future backend and does not yet emit debug information.
 
@@ -79,8 +97,11 @@ Compiler discovery uses this order:
 
 An explicit override or an existing sibling that fails to launch produces an
 error; the coordinator does not silently substitute another compiler.
-Linux, macOS and Windows use their OS executable-location interfaces. Other POSIX
-systems use a path-qualified `argv[0]` when available, then fall back to `PATH`.
+Both tools query the operating system for the running binary on Linux, macOS
+and Windows. The fallback uses a path-qualified `argv[0]` or searches `PATH`
+on POSIX. The displayed executable path resolves symbolic links when possible.
+If discovery fails, the banner reports `unavailable`. Source paths in module
+tables remain relative to the working directory when possible.
 
 The coordinator passes the command and following arguments as distinct argv
 entries. It never constructs a shell command. Standard input, output and error
@@ -126,6 +147,8 @@ list included inside the compiler implementation; it is not a standalone API.
 
 | Files | Responsibility and migration |
 | --- | --- |
+| `common/terminal.*`, `common/text.*` | Shared Unicode banners, help layout, colors, UTF-8 validation and output escaping. |
+| `common/executable.*` | Absolute path discovery for the running process. |
 | `optic.cpp` | Minimal CLI process entry point and exception reporting. |
 | `cli/cli_tool.hpp`, `cli/cli_tool.cpp` | Replace removed `core/core.hpp` and `core/core.cpp`; own command routing, usage, and delegation. |
 | `cli/process.hpp`, `cli/process.cpp` | Component discovery, process creation, inherited streams and exit status. |
@@ -166,29 +189,35 @@ Package management should live in its own component and share internal operation
 for install/uninstall/reinstall. Persistent IPC should be introduced only if a
 component needs interactive requests or useful state between commands.
 
-## Debug configuration table
+## Debug terminal output
 
-Debug prints the effective configuration, including default values, before
-preprocessing. Input files retain their command-line order. Option and flag names
-are sorted lexicographically so repeated runs have a stable layout.
+The default `debug` view (`--ast=tree`) opens with the compiler version, mode and
+executable path. Section rules follow the terminal width up to 100 columns and
+use 80 columns when the width is unknown. The configuration shows input files
+in command-line order and sorts options and flags by name.
 
 ```text
-Compiler configuration
+━━ Compiler Configuration ━━━━━━━━━━━━━━
 
-  Input files
-    .vscode/file1.optic
+  ◇ Input files (1)
+    └── .vscode/file1.optic
 
-  Options
-    Name                  Value
-    --------------------  -----
-    --color-diagnostics   auto
+  ◇ Options
+    Name                 │ Value
+    ─────────────────────┼────────
+    --color-diagnostics  │ auto
 
-  Flags
-    Name                  State
-    --------------------  --------
-    -Wall                 disabled
-    -g                    disabled
+  ◇ Flags
+    Name                 │ State
+    ─────────────────────┼───────────
+    -Wall                │ ○ disabled
+    -g                   │ ○ disabled
 ```
+
+The [preprocessor trace](preprocessor.md) and [syntax trees](parser.md) share
+module IDs and display paths. Names are yellow, literals green, operators red,
+types blue and declarations magenta. The final status includes module,
+preprocessed token (excluding EOF), error and warning counts.
 
 Option values retain their typed representation; boolean options use `true` or
 `false`. Flags use `enabled` or `disabled`. Name columns expand for longer names.

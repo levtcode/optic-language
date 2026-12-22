@@ -135,48 +135,6 @@ token_t Lexer::read_number() {
             loc.column};
 }
 
-bool is_scalar_character(std::string_view value) {
-    if (value.empty()) {
-        return false;
-    }
-
-    const auto lead = static_cast<unsigned char>(value[0]);
-    unsigned count = 1, code = lead;
-
-    if (lead >= 0xc2 && lead <= 0xdf) {
-        count = 2;
-        code = lead & 0x1f;
-    } else if (lead >= 0xe0 && lead <= 0xef) {
-        count = 3;
-        code = lead & 0x0f;
-    } else if (lead >= 0xf0 && lead <= 0xf4) {
-        count = 4;
-        code = lead & 0x07;
-    } else if (lead >= 0x80) {
-        return false;
-    }
-
-    if (value.size() != count) {
-        return false;
-    }
-
-    for (unsigned i = 1; i < count; ++i) {
-        const auto c = static_cast<unsigned char>(value[i]);
-
-        if ((c & 0xc0) != 0x80) {
-            return false;
-        }
-        code = (code << 6) | (c & 0x3f);
-    }
-
-    if ((count == 2 && code < 0x80) || (count == 3 && code < 0x800) ||
-        (count == 4 && code < 0x10000)) {
-        return false;
-    }
-
-    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
-}
-
 std::size_t interpolation_end(std::string_view text, std::size_t begin) {
     unsigned depth = 1;
     for (auto i = begin; i < text.size(); ++i) {

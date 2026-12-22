@@ -46,9 +46,9 @@ class ParserIntegration(unittest.TestCase):
         text = 'import dep\nfunction main() { print("</script> & Ω") }'
         main = self.source("main.optic", text)
         def document(fmt):
-            result = self.compile(main, "--ast=" + fmt)
+            result = self.compile(main, "--ast=" + fmt, "--color-diagnostics=enable")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn(b"[opticc]", result.stdout)
+            self.assertNotIn(b"Optic Compiler", result.stdout)
             self.assertNotIn(b"\x1b", result.stdout)
             return result.stdout.decode()
 

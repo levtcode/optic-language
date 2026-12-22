@@ -139,7 +139,9 @@ Debug mode. Both files may be supplied even when one imports the other; canonica
 identity ensures each module is lexed once. A CMake Debug build alone does not
 select this mode. `build` and `run` commands do not emit the inspection output.
 
-Debug first prints the invoked opticc path (`argv[0]`), version and runtime mode.
+Debug opens with the compiler version, mode and absolute path of the running
+`opticc` binary. Direct and delegated invocations report the same path when
+they run the same binary.
 When the coordinator launches an unexpected compiler, inspect this path and the
 `OPTIC_COMPILER` override described in [CLI discovery](cli.md). Rebuild both
 executables with `cmake --build build` after source changes. No specific stale
@@ -151,13 +153,13 @@ lexical token counts, import locations and resolved paths, successful edges,
 and loading/processing failures. A reused dependency still produces a successful
 import log. Logs use the same runtime Debug condition as the other frontend dumps.
 
-The summary lists input count, unique loaded modules, import requests, successful
+The single-column summary lists input count, unique loaded modules, import requests, successful
 and failed imports, lexical tokens and new errors. Import counts refer to
 requested modules (each entry in a list counts separately), so repeated imports
 count separately while graph edges remain unique. Token counts exclude EOF.
 
-The graph prints all loaded modules, including failed ones: stable IDs, canonical
-paths, processing state, source bytes, output token counts, dependency IDs and
+The graph prints all loaded modules, including failed ones: stable IDs, relative
+display paths, processing state, source bytes, output token counts, dependency IDs and
 reverse edges (`Imported by`). It also prints dependency-first order with paths.
 Rejected cycle edges appear in diagnostics/trace, not in the graph's accepted
 edges. An order containing failed nodes is inspection data, not a compilation of
@@ -173,17 +175,18 @@ after success, and macros stay inactive.
 Debug groups preprocessed tokens by source file and prints one row per token:
 
 ```text
-Tokens - .vscode/file1.optic
+  ◇ [1] .vscode/file1.optic · 4 tokens
 
-  Line:Col  Type        Representation
-  --------  ----------  --------------
-      1:14  LeftParen   "("
-      1:15  RightParen  ")"
-      1:17  LeftBrace   "{"
-      1:18  Newline     "\n"
-       2:1  EndOfFile   —
+  Line:Col │ Type       │ Representation
+  ─────────┼────────────┼───────────────
+      1:14 │ LeftParen  │ "("
+      1:15 │ RightParen │ ")"
+      1:17 │ LeftBrace  │ "{"
+      1:18 │ Newline    │ "\n"
+       2:1 │ EndOfFile  │ —
 ```
 
+The last heading shortens to `Value` in narrow terminals. Long values remain intact.
 Paths are relative to the compiler's working directory when possible, with an
 absolute-path fallback. Position and type columns expand to fit the module.
 Values use double quotes; quotes, backslashes and control bytes are escaped so

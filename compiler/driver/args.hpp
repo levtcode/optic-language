@@ -14,9 +14,6 @@
 
 namespace optic::compiler::driver {
 
-void print_args_files(const std::vector<std::string>&);
-void print_args_options(const std::unordered_map<std::string, ArgValue>&);
-void print_args_flags(const std::unordered_map<std::string, bool>&);
 void print_args(const CompilerConfig&);
 
 ArgValue parse_value(const std::string_view& option_name, size_t* index);

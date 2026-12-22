@@ -15,14 +15,18 @@ function(optic_configure_target target)
     )
     if(MSVC)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
-        target_compile_options(${target} PRIVATE /W4 /permissive-)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endfunction()
 
+add_library(optic_common STATIC common/executable.cpp common/terminal.cpp common/text.cpp)
+optic_configure_target(optic_common)
+
 add_executable(optic optic.cpp cli/cli_tool.cpp cli/process.cpp)
 optic_configure_target(optic)
+target_link_libraries(optic PRIVATE optic_common)
 
 # One frontend implementation is shared by the compiler and its C++ contract tests.
 add_library(optic_frontend STATIC
@@ -42,6 +46,7 @@ add_library(optic_frontend STATIC
     compiler/preprocessor/imports.cpp
 )
 optic_configure_target(optic_frontend)
+target_link_libraries(optic_frontend PUBLIC optic_common)
 add_executable(opticc compiler/opticc.cpp compiler/driver/args.cpp
     compiler/driver/compiler_instance.cpp)
 optic_configure_target(opticc)

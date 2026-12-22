@@ -6,23 +6,21 @@
  * processes. Interrupted waits are retried. Windows uses the CRT spawn API.
  */
 #include "cli/process.hpp"
+#include "common/executable.hpp"
 
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <string_view>
 
 #ifdef _WIN32
 #include <process.h>
-#include <windows.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 extern char** environ;
 #endif
 
@@ -51,34 +49,6 @@ std::string quote_argument(const std::string& argument) {
     return quoted;
 }
 #endif
-std::filesystem::path executable_path(const char* argv0) {
-#ifdef _WIN32
-    std::vector<wchar_t> buffer(32768);
-    const auto size = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (size > 0 && size < buffer.size()) {
-        return std::wstring(buffer.data(), size);
-    }
-#elif defined(__linux__)
-    std::error_code error;
-    auto path = std::filesystem::read_symlink("/proc/self/exe", error);
-    if (!error) {
-        return path;
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    std::vector<char> buffer(size);
-    if (_NSGetExecutablePath(buffer.data(), &size) == 0) {
-        return buffer.data();
-    }
-#endif
-    const std::filesystem::path path_from_args(argv0 ? argv0 : "");
-    // A bare argv[0] does not establish the executable directory.
-    if (path_from_args.has_parent_path()) {
-        return std::filesystem::absolute(path_from_args);
-    }
-    return {};
-}
 } // namespace
 
 std::string compiler_executable(const char* argv0) {
@@ -102,6 +72,25 @@ std::string compiler_executable(const char* argv0) {
 }
 
 int run_process(const std::string& executable, const std::vector<std::string>& arguments) {
+    // Identify delegated traces without changing argv or the coordinator's environment.
+#ifdef _WIN32
+    auto environment = _environ;
+#else
+    auto environment = environ;
+#endif
+    std::vector<char*> child_environment;
+    char launcher[] = "OPTIC_DEBUG_LAUNCHER=optic";
+    if (!arguments.empty() && arguments.front() == "debug") {
+        for (auto entry = environment; entry && *entry; ++entry) {
+            if (!std::string_view(*entry).starts_with("OPTIC_DEBUG_LAUNCHER=")) {
+                child_environment.push_back(*entry);
+            }
+        }
+        child_environment.push_back(launcher);
+        child_environment.push_back(nullptr);
+        environment = child_environment.data();
+    }
+
 #ifdef _WIN32
     std::vector<std::string> encoded;
     encoded.push_back(quote_argument(executable));
@@ -113,7 +102,7 @@ int run_process(const std::string& executable, const std::vector<std::string>& a
         argv.push_back(argument.c_str());
     }
     argv.push_back(nullptr);
-    const auto result = _spawnvp(_P_WAIT, executable.c_str(), argv.data());
+    const auto result = _spawnvpe(_P_WAIT, executable.c_str(), argv.data(), environment);
     if (result != -1) {
         return static_cast<int>(result);
     }
@@ -127,7 +116,7 @@ int run_process(const std::string& executable, const std::vector<std::string>& a
     argv.push_back(nullptr);
     pid_t child;
     const int error =
-        posix_spawnp(&child, executable.c_str(), nullptr, nullptr, argv.data(), environ);
+        posix_spawnp(&child, executable.c_str(), nullptr, nullptr, argv.data(), environment);
     if (error == 0) {
         int status;
         while (waitpid(child, &status, 0) == -1) {

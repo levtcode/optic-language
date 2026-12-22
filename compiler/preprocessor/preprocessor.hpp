@@ -35,7 +35,9 @@ private:
     std::size_t imports_completed = 0;
     std::size_t lexical_tokens = 0;
 
-    void trace(const std::string& message) const;
+    std::size_t trace_depth = 0;
+    void trace(const std::string& message, terminal::Color tone = terminal::plain,
+               bool last = false) const;
     void error(const driver::Module& module, const lexer::token_t& token, const std::string& message);
 
     driver::ModuleID load(const std::filesystem::path& path, const driver::SourceLocation& loc);

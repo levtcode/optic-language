@@ -20,39 +20,28 @@
 #include <string>
 #include <utility>
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
 namespace optic::compiler::driver {
 
-static bool use_color(const std::string& mode, std::FILE* stream) {
-#ifdef _WIN32
-    const bool terminal = _isatty(_fileno(stream));
-#else
-    const bool terminal = isatty(fileno(stream));
-#endif
-    return mode == "enable" || (mode == "auto" && terminal);
-}
-
-void CompilerInstance::call_usage(bool help_manual) noexcept {
-    (void)help_manual;
-    std::printf("Usage: opticc <build|run|debug> [options] <files.optic>\n\n"
-                "  build    Analyze sources; native code generation is not implemented.\n"
-                "  run      Analyze sources; bytecode generation/runtime are not implemented.\n"
-                "  debug    Inspect compiler configuration, tokens and syntax trees.\n\n"
-                "  --ast=tree|json|dot|svg|html    Debug only. Default: tree.\n"
-                "      Other formats write a standalone document to stdout.\n"
-                "  --color-diagnostics=auto|enable|disable\n"
-                "  -Wall    Enable all warnings in diagnostic configuration.\n"
-                "  -g       Record the debug-information flag (backend pending).\n"
-                "  --       Treat remaining arguments as source filenames.\n"
-                "  --help, -h    Show this help.\n"
-                "  --version     Show compiler version.\n");
-
-    /// if help_manual is enabled, opticc will show extended info. Not implemented yet
+void CompilerInstance::call_usage(const char* argv0) {
+    const auto style = terminal::stdout_style();
+    style.banner(std::cout, terminal::Tool::Compiler, "help", argv0);
+    std::cout << style.section("Compiler Options")
+              << "  " << style.paint(terminal::accent, "opticc <mode> [options] <files.optic>")
+              << "\n\n" << style.subsection("Modes") << '\n';
+    style.help_entry(std::cout, "build", "Analyze sources. Native code generation is pending.");
+    style.help_entry(std::cout, "run", "Analyze sources. Bytecode execution is pending.");
+    style.help_entry(std::cout, "debug", "Inspect configuration, tokens and syntax trees.");
+    std::cout << '\n' << style.subsection("Output") << '\n';
+    style.help_entry(std::cout, "--ast=tree|json|dot|svg|html",
+                     "Debug defaults to tree. Other formats write a document to stdout.");
+    style.help_entry(std::cout, "--color-diagnostics=<mode>",
+                     "Colors for diagnostics and debug traces. Use auto (default), enable or disable.");
+    std::cout << '\n' << style.subsection("Flags") << '\n';
+    style.help_entry(std::cout, "-Wall", "Enable all warnings.");
+    style.help_entry(std::cout, "-g", "Record the debug-information flag. Backend pending.");
+    style.help_entry(std::cout, "--", "Treat remaining arguments as source filenames.");
+    style.help_entry(std::cout, "--help, -h", "Show this help.");
+    style.help_entry(std::cout, "--version", "Show the compiler version.");
 }
 
 // Compiler configuration access.
@@ -104,7 +93,7 @@ std::optional<ArgValue> CompilerInstance::get_option_value(const std::string& op
 
 // Frontend phases and command-line handling.
 
-void CompilerInstance::cli_tooling(int argc, char** argv) noexcept {
+void CompilerInstance::cli_tooling(int argc, char** argv, const char* executable) noexcept {
     auto& config = compiler_context.config();
     auto& diagnostics = compiler_context.diagnostics();
 
@@ -220,7 +209,7 @@ void CompilerInstance::cli_tooling(int argc, char** argv) noexcept {
                            "",
                            DiagnosticsLevel::Error);
 
-        call_usage();
+        call_usage(executable);
     }
 }
 
@@ -233,18 +222,23 @@ void CompilerInstance::preprocess() noexcept {
 
         if (config.debug_trace()) {
             auto& modules = compiler_context.modules();
-            modules.print(std::cout);
+            const auto style = config.debug_style;
+            modules.print(std::cout, style);
 
             if (!success) {
-                std::cout << "[preprocessor] Token dump skipped: preprocessing failed.\n";
+                std::cout << style.paint(terminal::warning,
+                                         "\n  ▲ Token dump skipped: preprocessing failed.\n");
                 return;
             }
 
-            std::cout << "\n----- PRINTING PREPROCESSED TOKENS -----\n";
+            std::cout << style.section("Preprocessed Tokens");
 
             for (const auto id : modules.compilation_order()) {
                 const auto& module = *modules.get_module(id);
-                lexer::Lexer::print_tokens(module);
+                if (id != modules.compilation_order().front()) {
+                    std::cout << '\n';
+                }
+                lexer::Lexer::print_tokens(module, std::cout, style, id);
             }
         }
     } catch (const std::exception& exception) {
@@ -279,10 +273,10 @@ void CompilerInstance::parsing() noexcept {
                     continue; // Recovery produces diagnostics, never a usable AST for failed input.
                 }
                 if (config.debug_trace()) {
-                    std::cout << "\n----- AST: " << module.get_path() << " -----\n";
-                    const auto& color =
-                        std::get<std::string>(config.options.at("--color-diagnostics"));
-                    ast::dump(*tree, std::cout, use_color(color, stdout));
+                    const auto style = config.debug_style;
+                    std::cout << (trees.empty() ? style.section("Abstract Syntax Tree") : "\n")
+                              << style.subsection() << module.display_name(style, id) << "\n\n";
+                    ast::dump(*tree, std::cout, style.color);
                 } else if (config.mode == CompilerMode::Debug) {
                     views.push_back({*tree, module});
                 }
@@ -343,7 +337,7 @@ bool CompilerInstance::configure_diagnostics() noexcept {
         return false;
     }
 
-    diagnostic_config.color_diagnostics = use_color(color, stderr);
+    diagnostic_config.color_diagnostics = terminal::use_color(color, stderr);
     diagnostics.set_config(diagnostic_config);
 
     return true;
@@ -377,7 +371,7 @@ int CompilerInstance::run(int argc, char* argv[], CompilerMode mode, const char*
     auto& diagnostics = compiler_context.diagnostics();
 
     set_mode(mode);
-    cli_tooling(argc, argv);
+    cli_tooling(argc, argv, executable);
 
     if (compiler_context.config().input_files.empty()) {
         diagnostics.report(
@@ -393,10 +387,17 @@ int CompilerInstance::run(int argc, char* argv[], CompilerMode mode, const char*
         return EXIT_FAILURE;
     }
 
-    if (compiler_context.config().debug_trace()) {
-        std::cout << "[opticc] Executable: " << executable << "\n[opticc] Version: " << OPTIC_VERSION
-                  << "\n[opticc] Mode: debug\n\n";
-        optic::compiler::driver::print_args(compiler_context.config());
+    auto& config = compiler_context.config();
+    auto& style = config.debug_style;
+    if (config.debug_trace()) {
+        const auto& color = std::get<std::string>(config.options.at("--color-diagnostics"));
+        style = terminal::stdout_style(color);
+        const auto* launcher = std::getenv("OPTIC_DEBUG_LAUNCHER");
+        const auto tool = launcher && std::string_view(launcher) == "optic"
+                              ? terminal::Tool::Toolchain
+                              : terminal::Tool::Compiler;
+        style.banner(std::cout, tool, "debug", executable);
+        print_args(config);
     }
 
     run_compilation_phases();
@@ -405,6 +406,24 @@ int CompilerInstance::run(int argc, char* argv[], CompilerMode mode, const char*
         diagnostics.run_guide_engine();
     } else {
         diagnostics.show_all();
+    }
+
+    if (config.debug_trace()) {
+        auto& modules = compiler_context.modules();
+        std::size_t tokens = 0;
+        for (const auto id : modules.compilation_order()) {
+            tokens += modules.get_module(id)->token_count();
+        }
+        const auto rule = style.paint(terminal::dim, terminal::repeat("━", style.width));
+        std::cout << '\n' << rule << "\n  "
+                  << (diagnostics.has_errors() ? style.paint(terminal::failure, "✗ Debug failed")
+                                               : style.paint(terminal::success, "✓ Debug completed successfully"))
+                  << "\n  " << terminal::quantity(modules.size(), "module") << " · "
+                  << terminal::quantity(tokens, "token")
+                  << (style.width < 52 ? "\n  " : " · ")
+                  << terminal::quantity(diagnostics.error_count(), "error") << " · "
+                  << terminal::quantity(diagnostics.warnings_count(), "warning")
+                  << '\n' << rule << '\n';
     }
 
     if (diagnostics.has_errors()) {

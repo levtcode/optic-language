@@ -145,14 +145,14 @@ void token_dump_checks() {
     };
     std::ostringstream output;
     lexer::Lexer::print_tokens(module, output);
-    check(output.str() == "Tokens - sample.optic\n\n"
-                          "  Line:Col  Type        Representation\n"
-                          "  --------  ----------  --------------\n"
-                          "      1:14  LeftParen   \"(\"\n"
-                          "      1:15  RightParen  \")\"\n"
-                          "      1:17  LeftBrace   \"{\"\n"
-                          "      1:18  Newline     \"\\n\"\n"
-                          "       2:1  EndOfFile   —\n\n",
+    check(output.str() == "  ◇ sample.optic · 4 tokens\n\n"
+                          "  Line:Col │ Type       │ Representation\n"
+                          "  ─────────┼────────────┼───────────────\n"
+                          "      1:14 │ LeftParen  │ \"(\"\n"
+                          "      1:15 │ RightParen │ \")\"\n"
+                          "      1:17 │ LeftBrace  │ \"{\"\n"
+                          "      1:18 │ Newline    │ \"\\n\"\n"
+                          "       2:1 │ EndOfFile  │ —\n",
           "compact token table layout");
     check(module.get_tokens()[3].value.empty() && module.get_tokens()[4].value == "EOF",
           "presentation must not modify token values");
@@ -167,10 +167,10 @@ void token_dump_checks() {
     output.clear();
     lexer::Lexer::print_tokens(module, output);
     check(output.str().find(
-              "123456789:123456789  StringLiteral  \"\\\"\\\\\\n\\r\\t\\x00\\x1b Ω\"") !=
+              "123456789:123456789 │ StringLiteral │ \"\\\"\\\\\\n\\r\\t\\x00\\x1b Ω\"") !=
               std::string::npos,
           "escape controls, preserve UTF-8 and support wide source positions");
-    check(output.str().find("2:1  StringLiteral  \"\"") != std::string::npos,
+    check(output.str().find("2:1 │ StringLiteral │ \"\"") != std::string::npos,
           "empty string representation");
     check(output.str().find('\x1b') == std::string::npos &&
               output.str().find('\0') == std::string::npos,
@@ -179,7 +179,7 @@ void token_dump_checks() {
     driver::Module absolute((std::filesystem::current_path() / "sample.optic").string());
     output.str("");
     lexer::Lexer::print_tokens(absolute, output);
-    check(output.str().starts_with("Tokens - sample.optic\n"), "relative display path");
+    check(output.str().starts_with("  ◇ sample.optic · 0 tokens\n"), "relative display path");
 }
 } // namespace
 

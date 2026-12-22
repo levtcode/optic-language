@@ -12,7 +12,7 @@ public:
     /// Receives the complete main() argument vector, including the executable name.
     /// Returns 0 on success, 2 for usage errors, or the delegated process status.
     [[nodiscard]] int run(int argc, char* argv[]) const;
-    static void print_usage();
+    static void print_usage(const char* argv0);
 };
 
 } // namespace optic::cli

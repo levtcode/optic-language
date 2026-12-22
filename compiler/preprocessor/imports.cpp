@@ -3,6 +3,7 @@
  */
 #include "compiler/driver/compiler_instance.hpp"
 #include "compiler/preprocessor/preprocessor.hpp"
+#include <format>
 
 namespace optic::compiler::preprocessor {
 using namespace driver;
@@ -117,8 +118,10 @@ void Preprocessor::resolve_import(ModuleID id,
         path = std::filesystem::path(module.get_path()).parent_path() / path;
     }
 
-    trace("Resolving import at " + module.get_path() + ":" + std::to_string(token.line) + ":" +
-          std::to_string(token.column) + " -> " + ModuleGraph::path_key(path));
+    if (context.config().debug_trace()) {
+        trace(std::format("→ Import @{}:{}  {}", token.line, token.column,
+                          terminal::display_path(path.generic_string())), terminal::type);
+    }
     const auto dependency =
         load(path, {SourceKind::BufferNoAST, module.get_path(), "", token.line, token.column});
 
@@ -145,8 +148,7 @@ void Preprocessor::resolve_import(ModuleID id,
     ++imports_completed;
     module.record_import({dependency, request.name, request.alias, token.line, token.column});
 
-    trace("Imported " + graph.get_module(dependency)->get_path() + " from " + module.get_path() +
-          " successfully. (edge [" + std::to_string(id) + "] -> [" + std::to_string(dependency) +
-          "])" + (request.alias.empty() ? "" : " as " + request.alias));
+    trace(std::format("✓ Imported [{}] → [{}]{}", id, dependency,
+                      request.alias.empty() ? "" : " as " + request.alias), terminal::success);
 }
 } // namespace optic::compiler::preprocessor

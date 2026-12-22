@@ -4,6 +4,7 @@
  */
 #include "cli/cli_tool.hpp"
 #include "cli/process.hpp"
+#include "common/terminal.hpp"
 
 #include <iostream>
 #include <string>
@@ -12,22 +13,29 @@
 
 namespace optic::cli {
 
-void CliTool::print_usage() {
-    std::cout << "Usage: optic <command> [arguments]\n\n"
-              << "  help, --help     Show this help\n"
-              << "  --version        Show the toolchain version\n"
-              << "  build <files>    Delegate compilation to opticc (code generation pending)\n"
-              << "  run <files>      Delegate to opticc (execution pending)\n"
-              << "  debug <files>    Inspect tokens and syntax trees with --ast=<format>\n"
-              << "  install          Package installation (not implemented)\n"
-              << "  uninstall        Package removal (not implemented)\n"
-              << "  test             Toolchain test command (not implemented)\n\n"
-              << "Use optic <build|run|debug> --help for compiler options.\n";
+void CliTool::print_usage(const char* argv0) {
+    const auto style = terminal::stdout_style();
+    style.banner(std::cout, terminal::Tool::Toolchain, "help", argv0);
+    std::cout << style.section("Commands")
+              << "  " << style.paint(terminal::accent, "optic <command> [arguments]") << "\n\n";
+    style.help_entry(std::cout, "build <files>", "Analyze sources. Code generation is pending.");
+    style.help_entry(std::cout, "run <files>", "Analyze sources. Execution is pending.");
+    style.help_entry(std::cout, "debug <files>", "Inspect tokens and syntax trees with --ast=<format>.");
+    style.help_entry(std::cout, "help, --help, -h", "Show this help.");
+    style.help_entry(std::cout, "--version", "Show the toolchain version.");
+    std::cout << '\n' << style.subsection("Not implemented") << '\n';
+    style.help_entry(std::cout, "install", "Install a package.");
+    style.help_entry(std::cout, "uninstall", "Remove a package.");
+    style.help_entry(std::cout, "test", "Run tests.");
+    std::cout << style.section("Compiler Help");
+    for (const auto command : {"build", "run", "debug"}) {
+        std::cout << "  optic " << style.paint(terminal::name, command) << " --help\n";
+    }
 }
 
 int CliTool::run(int argc, char* argv[]) const {
     if (argc < 2) {
-        print_usage();
+        print_usage(argv[0]);
         return 2;
     }
 
@@ -37,7 +45,7 @@ int CliTool::run(int argc, char* argv[]) const {
             std::cerr << "optic: help takes no arguments.\n";
             return 2;
         }
-        print_usage();
+        print_usage(argv[0]);
         return 0;
     }
 
@@ -45,7 +53,7 @@ int CliTool::run(int argc, char* argv[]) const {
         if (argc != 2) {
             return 2;
         }
-        std::cout << "optic " << OPTIC_VERSION << '\n';
+        terminal::stdout_style().banner(std::cout, terminal::Tool::Toolchain, "version", argv[0]);
         return 0;
     }
 
