@@ -1,6 +1,7 @@
 #include "compiler/ast/view.hpp"
 #include "common/terminal.hpp"
 #include "compiler/lexer/lexer.hpp"
+#include <algorithm>
 #include <format>
 #include <ostream>
 
@@ -198,14 +199,19 @@ Item node(const Node& syntax_node) {
     return result;
 }
 
-void print_tree(const Item& item, std::ostream& out, bool color, const std::string& prefix,
-                bool last, bool root = false) {
-    const terminal::Style style{color};
-    if (!root) {
-        out << style.paint(terminal::dim, prefix + (last ? "└── " : "├── "));
+void print_tree(const Item& item, std::ostream& out, terminal::Style style, const std::string& prefix,
+                bool last, std::size_t depth) {
+    const auto& g = style.symbols();
+    const auto step = terminal::display_width(g.guide);
+    const bool compact = style.interactive && depth * step > style.width / 2;
+    std::string line;
+    if (depth) {
+        // Keep the depth visible even when the full tree prefix would crowd out the node.
+        const auto indent = compact ? std::format("[{}] ", depth) : prefix;
+        line += style.paint(terminal::dim, indent + (last ? g.last : g.branch));
     }
     if (!item.role.empty()) {
-        out << style.paint(terminal::dim, item.role + " · ");
+        line += style.paint(terminal::dim, item.role + g.separator);
     }
     const std::string_view label = item.label;
     auto split = label.size();
@@ -215,16 +221,17 @@ void print_tree(const Item& item, std::ostream& out, bool color, const std::stri
             split = pos + separator.size();
         }
     }
-    out << style.paint(item.ansi(), label.substr(0, split))
-        << style.paint(terminal::type, label.substr(split));
-    if (!root) {
-        out << style.paint(terminal::dim, std::format(" @{}:{}", item.span.line, item.span.column));
+    line += style.paint(item.ansi(), label.substr(0, split));
+    line += style.paint(terminal::type, label.substr(split));
+    if (depth) {
+        line += style.paint(terminal::dim, std::format(" @{}:{}", item.span.line, item.span.column));
     }
-    out << '\n';
+    const auto hanging = style.width < 24 ? 2 : std::min(depth * step, style.width / 3);
+    out << style.wrap(line, hanging) << '\n';
 
-    const auto indent = root ? prefix : prefix + (last ? "    " : "│   ");
+    const auto indent = !depth || compact ? "" : prefix + (last ? std::string(step, ' ') : g.guide);
     for (std::size_t i = 0; i < item.children.size(); ++i) {
-        print_tree(item.children[i], out, color, indent, i + 1 == item.children.size());
+        print_tree(item.children[i], out, style, indent, i + 1 == item.children.size(), depth + 1);
     }
 }
 } // namespace
@@ -258,7 +265,7 @@ Item inspect(const ModuleAST& module) {
     return root;
 }
 
-void dump(const ModuleAST& module, std::ostream& out, bool color) {
-    print_tree(inspect(module), out, color, "", true, true);
+void dump(const ModuleAST& module, std::ostream& out, terminal::Style style) {
+    print_tree(inspect(module), out, style, "", true, 0);
 }
 } // namespace optic::compiler::ast

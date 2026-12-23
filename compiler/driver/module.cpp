@@ -163,66 +163,74 @@ void ModuleGraph::print(std::ostream& out, terminal::Style style) const {
         }
     }
 
-    out << style.section("Module Dependencies")
-        << "  " << terminal::quantity(modules.size(), "module") << " · "
-        << terminal::quantity(edges, "edge")
-        << (style.width < 48 ? "\n  " : " · ")
-        << style.paint(terminal::success, std::format("{} ready", ready)) << " · "
-        << style.paint(failed ? terminal::failure : terminal::dim, std::format("{} failed", failed))
-        << '\n';
+    const auto& g = style.symbols();
+    out << style.section("Module Dependencies", "Dependencies", "Modules")
+        << style.metrics({terminal::quantity(modules.size(), "module"),
+                          terminal::quantity(edges, "edge"),
+                          style.paint(terminal::success, std::format("{} ready", ready)),
+                          style.paint(failed ? terminal::failure : terminal::dim,
+                                      std::format("{} failed", failed))}) << '\n';
 
     auto reference = [&](ModuleID id) {
         return get_module(id)->display_name(style, id);
     };
+    auto field = [&](std::string_view label, const std::string& value, bool last = false) {
+        const auto prefix = style.paint(terminal::dim, last ? g.last : g.branch);
+        const auto field_width = style.width < 30 ? 13u : 17u;
+        const auto padded = 2 + terminal::display_width(prefix + value) + field_width <= style.width;
+        const auto line = std::format("  {}{:<{}}{}", prefix, label, padded ? field_width : label.size() + 1, value);
+        out << style.wrap(line, 4) << '\n';
+    };
     auto links = [&](std::string_view label, const std::vector<ModuleID>& ids, bool last) {
-        out << style.paint(terminal::dim, last ? "  └── " : "  ├── ");
         if (ids.empty()) {
-            out << std::format("{:<17}", label) << style.paint(terminal::dim, "—");
-        } else {
-            out << label;
+            field(label, style.paint(terminal::dim, g.empty), last);
+            return;
         }
-        out << '\n';
+        const auto prefix = style.paint(terminal::dim, last ? g.last : g.branch);
+        out << style.wrap(std::format("  {}{}", prefix, label), 4) << '\n';
         for (std::size_t i = 0; i < ids.size(); ++i) {
-            out << style.paint(terminal::dim, last ? "      " : "  │   ")
-                << style.paint(terminal::dim, i + 1 == ids.size() ? "└── " : "├── ")
-                << reference(ids[i]) << '\n';
+            const auto indent = std::format("  {}{}", last ? std::string(terminal::display_width(g.guide), ' ') : g.guide,
+                                            i + 1 == ids.size() ? g.last : g.branch);
+            out << style.wrap(style.paint(terminal::dim, indent) + reference(ids[i]), 4) << '\n';
         }
     };
 
     for (const auto& [id, module] : modules) {
-        out << "\n  " << style.paint(terminal::accent, "◆ ") << reference(id) << "  ";
+        std::string state;
         switch (module->state()) {
             case ModuleState::Loaded:
-                out << "loaded";
+                state = "loaded";
                 break;
             case ModuleState::Processing:
-                out << "processing";
+                state = "processing";
                 break;
             case ModuleState::Ready:
-                out << style.paint(terminal::success, "✓ ready");
+                state = style.paint(terminal::success, std::format("{} ready", g.ok));
                 break;
             case ModuleState::Failed:
-                out << style.paint(terminal::failure, "✗ failed");
+                state = style.paint(terminal::failure, std::format("{} failed", g.error));
                 break;
         }
-        out << '\n' << style.paint(terminal::dim, "  ├── ") << "Source size      "
-            << terminal::quantity(module->get_buffer().size(), "byte") << '\n'
-            << style.paint(terminal::dim, "  ├── ") << "Output tokens    "
-            << module->token_count() << '\n';
-        links("Dependencies", module->dependencies, false);
-        links("Imported by", dependents[id], true);
+        const auto title = "  " + style.paint(terminal::accent, g.major) + " " + reference(id);
+        out << '\n' << style.wrap(title, 2)
+            << (terminal::display_width(title + "  " + state) > style.width ? "\n  " : "  ")
+            << style.wrap(state) << '\n';
+        field(style.width < 30 ? "Size" : "Source size", terminal::quantity(module->get_buffer().size(), "byte"));
+        field(style.width < 30 ? "Tokens" : "Output tokens", std::to_string(module->token_count()));
+        links(style.width < 20 ? "Uses" : "Dependencies", module->dependencies, false);
+        links(style.width < 20 ? "Used by" : "Imported by", dependents[id], true);
     }
 
     if (!ordered_modules.empty()) {
-        out << '\n' << style.subsection("Compilation order") << '\n';
+        out << '\n' << style.subsection(style.width < 21 ? "Order" : "Compilation order") << '\n';
     }
     for (const auto id : ordered_modules) {
-        out << style.paint(terminal::dim, "    → ") << reference(id) << '\n';
+        out << style.wrap("    " + style.paint(terminal::dim, g.arrow) + " " + reference(id), 4) << '\n';
     }
     if (failed) {
-        out << style.paint(terminal::dim,
-                           "  Order describes accepted edges.\n"
-                           "  Failed modules are parsed only for diagnostics.\n");
+        out << style.wrap(style.paint(terminal::dim, "  Order describes accepted edges."), 2) << '\n'
+            << style.wrap(style.paint(terminal::dim,
+                                      "  Failed modules are parsed only for diagnostics."), 2) << '\n';
     }
 }
 } // namespace optic::compiler::driver

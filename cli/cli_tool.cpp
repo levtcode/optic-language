@@ -17,7 +17,7 @@ void CliTool::print_usage(const char* argv0) {
     const auto style = terminal::stdout_style();
     style.banner(std::cout, terminal::Tool::Toolchain, "help", argv0);
     std::cout << style.section("Commands")
-              << "  " << style.paint(terminal::accent, "optic <command> [arguments]") << "\n\n";
+              << style.wrap("  " + style.paint(terminal::accent, "optic <command> [arguments]"), 2) << "\n\n";
     style.help_entry(std::cout, "build <files>", "Analyze sources. Code generation is pending.");
     style.help_entry(std::cout, "run <files>", "Analyze sources. Execution is pending.");
     style.help_entry(std::cout, "debug <files>", "Inspect tokens and syntax trees with --ast=<format>.");
@@ -27,9 +27,9 @@ void CliTool::print_usage(const char* argv0) {
     style.help_entry(std::cout, "install", "Install a package.");
     style.help_entry(std::cout, "uninstall", "Remove a package.");
     style.help_entry(std::cout, "test", "Run tests.");
-    std::cout << style.section("Compiler Help");
+    std::cout << style.section("Compiler Help", "Help");
     for (const auto command : {"build", "run", "debug"}) {
-        std::cout << "  optic " << style.paint(terminal::name, command) << " --help\n";
+        std::cout << style.wrap("  optic " + style.paint(terminal::name, command) + " --help", 2) << '\n';
     }
 }
 

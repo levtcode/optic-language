@@ -186,7 +186,10 @@ Debug groups preprocessed tokens by source file and prints one row per token:
        2:1 │ EndOfFile  │ —
 ```
 
-The last heading shortens to `Value` in narrow terminals. Long values remain intact.
+The last heading shortens to `Value` in narrow terminals. If all three columns
+cannot fit, the value appears below the token type. Long values wrap at
+grapheme boundaries. The ASCII layout uses `|` and `+` for separators and
+`-` for EOF. Redirected output keeps one line per token.
 Paths are relative to the compiler's working directory when possible, with an
 absolute-path fallback. Position and type columns expand to fit the module.
 Values use double quotes; quotes, backslashes and control bytes are escaped so

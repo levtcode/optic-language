@@ -25,8 +25,8 @@ namespace optic::compiler::driver {
 void CompilerInstance::call_usage(const char* argv0) {
     const auto style = terminal::stdout_style();
     style.banner(std::cout, terminal::Tool::Compiler, "help", argv0);
-    std::cout << style.section("Compiler Options")
-              << "  " << style.paint(terminal::accent, "opticc <mode> [options] <files.optic>")
+    std::cout << style.section("Compiler Options", "Options")
+              << style.wrap("  " + style.paint(terminal::accent, "opticc <mode> [options] <files.optic>"), 2)
               << "\n\n" << style.subsection("Modes") << '\n';
     style.help_entry(std::cout, "build", "Analyze sources. Native code generation is pending.");
     style.help_entry(std::cout, "run", "Analyze sources. Bytecode execution is pending.");
@@ -226,12 +226,13 @@ void CompilerInstance::preprocess() noexcept {
             modules.print(std::cout, style);
 
             if (!success) {
-                std::cout << style.paint(terminal::warning,
-                                         "\n  ▲ Token dump skipped: preprocessing failed.\n");
+                const auto message = std::format("  {} Token dump skipped: preprocessing failed.",
+                                                 style.symbols().alert);
+                std::cout << '\n' << style.wrap(style.paint(terminal::warning, message), 2) << '\n';
                 return;
             }
 
-            std::cout << style.section("Preprocessed Tokens");
+            std::cout << style.section("Preprocessed Tokens", "Tokens");
 
             for (const auto id : modules.compilation_order()) {
                 const auto& module = *modules.get_module(id);
@@ -274,9 +275,9 @@ void CompilerInstance::parsing() noexcept {
                 }
                 if (config.debug_trace()) {
                     const auto style = config.debug_style;
-                    std::cout << (trees.empty() ? style.section("Abstract Syntax Tree") : "\n")
-                              << style.subsection() << module.display_name(style, id) << "\n\n";
-                    ast::dump(*tree, std::cout, style.color);
+                    std::cout << (trees.empty() ? style.section("Abstract Syntax Tree", "AST") : "\n")
+                              << style.wrap(style.subsection() + module.display_name(style, id), 2) << "\n\n";
+                    ast::dump(*tree, std::cout, style);
                 } else if (config.mode == CompilerMode::Debug) {
                     views.push_back({*tree, module});
                 }
@@ -414,15 +415,17 @@ int CompilerInstance::run(int argc, char* argv[], CompilerMode mode, const char*
         for (const auto id : modules.compilation_order()) {
             tokens += modules.get_module(id)->token_count();
         }
-        const auto rule = style.paint(terminal::dim, terminal::repeat("━", style.width));
-        std::cout << '\n' << rule << "\n  "
-                  << (diagnostics.has_errors() ? style.paint(terminal::failure, "✗ Debug failed")
-                                               : style.paint(terminal::success, "✓ Debug completed successfully"))
-                  << "\n  " << terminal::quantity(modules.size(), "module") << " · "
-                  << terminal::quantity(tokens, "token")
-                  << (style.width < 52 ? "\n  " : " · ")
-                  << terminal::quantity(diagnostics.error_count(), "error") << " · "
-                  << terminal::quantity(diagnostics.warnings_count(), "warning")
+        const auto& g = style.symbols();
+        const auto rule = style.paint(terminal::dim, terminal::repeat(g.heavy, style.width));
+        const auto status = diagnostics.has_errors()
+            ? style.paint(terminal::failure, std::format("{} Debug failed", g.error))
+            : style.paint(terminal::success, std::format("{} Debug completed{}", g.ok,
+                                                   style.width < 36 ? "" : " successfully"));
+        std::cout << '\n' << rule << '\n' << style.wrap("  " + status, 2) << '\n'
+                  << style.metrics({terminal::quantity(modules.size(), "module"),
+                                    terminal::quantity(tokens, "token"),
+                                    terminal::quantity(diagnostics.error_count(), "error"),
+                                    terminal::quantity(diagnostics.warnings_count(), "warning")})
                   << '\n' << rule << '\n';
     }
 

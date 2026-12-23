@@ -87,5 +87,12 @@ if(BUILD_TESTING)
         add_test(NAME parser_integration COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/tests/_parser_/parser_integration.py" "$<TARGET_FILE:opticc>")
         set_tests_properties(parser_integration PROPERTIES TIMEOUT 90)
+        # Snapshot tests require a UTF-8 baseline. The CLI suite also exercises C and TERM=dumb.
+        set(test_locale "C.UTF-8")
+        if(APPLE)
+            set(test_locale "en_US.UTF-8")
+        endif()
+        set_tests_properties(cli_integration preprocessor_integration parser_integration
+            PROPERTIES ENVIRONMENT "TERM=xterm-256color;LC_ALL=${test_locale}")
     endif()
 endif()

@@ -6,6 +6,7 @@
  */
 
 #include "compiler/driver/diagnostics_engine.hpp"
+#include "common/terminal.hpp"
 
 #include <algorithm>
 #include <format>
@@ -40,33 +41,29 @@ std::string_view trim_end(std::string_view text) {
     return text;
 }
 
-// Positions in the frontend count bytes. Expand tabs to four-column stops and
-// count UTF-8 continuation bytes as part of the preceding character.
+// Locations remain byte offsets. Expand tabs after measuring complete UTF-8 runs.
 std::string expand(std::string_view text) {
     std::string result;
-    std::size_t column = 0;
-    for (unsigned char c : text) {
-        if (c == '\t') {
-            const auto count = 4 - column % 4;
-            result.append(count, ' ');
-            column += count;
-        } else if (c < 32 || c == 127) {
-            result += ' ';
-            ++column;
-        } else {
-            result += static_cast<char>(c);
-            if ((c & 0xc0) != 0x80) {
-                ++column;
-            }
+    std::size_t column = 0, start = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c >= 32 && c != 127) {
+            continue;
         }
+        const auto run = text.substr(start, i - start);
+        result += run;
+        column += terminal::display_width(run);
+        const auto spaces = c == '\t' ? 4 - column % 4 : 1;
+        result.append(spaces, ' ');
+        column += spaces;
+        start = i + 1;
     }
+    result += text.substr(start);
     return result;
 }
 
 std::size_t display_width(std::string_view text) {
-    const auto expanded = expand(text);
-    return std::count_if(
-        expanded.begin(), expanded.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+    return terminal::display_width(expand(text));
 }
 
 const char* severity_color(DiagnosticsLevel level) {
@@ -134,7 +131,7 @@ std::string excerpt(std::string_view source,
         const auto end = n == end_line ? end_column - 1 : text.size();
         const auto left = display_width(text.substr(0, begin));
         const auto right = display_width(text.substr(0, end));
-        const auto count = std::max<std::size_t>(1, right - left);
+        const auto count = right > left ? right - left : 1;
         out << faint << padding << " | " << reset << std::string(left, ' ') << mark_color
             << (n == line ? '^' : '~') << std::string(count - 1, '~') << reset << '\n';
     }

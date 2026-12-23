@@ -43,9 +43,9 @@ std::string position(const token_t& token) {
     return std::to_string(token.line) + ":" + std::to_string(token.column);
 }
 
-std::string representation(const token_t& token) {
+std::string representation(const token_t& token, const terminal::Symbols& g) {
     if (token.type == TokenType::EndOfFile) {
-        return "—";
+        return g.empty;
     }
 
     if (token.type == TokenType::Newline) {
@@ -72,24 +72,48 @@ void Lexer::print_tokens(const driver::Module& source, std::ostream& out,
         type_width = std::max(type_width, std::string_view(to_string_token(token.type)).size());
     }
 
-    const auto& tokens = source.get_tokens();
-    out << style.subsection() << source.display_name(style, id)
-        << style.paint(terminal::dim, " · " + terminal::quantity(source.token_count(), "token")) << "\n\n";
-
-    const auto bar = style.paint(terminal::dim, " │ ");
-    std::string_view value_header = "Representation";
-    if (position_width + type_width + value_header.size() + 8 > style.width) {
-        value_header = "Value";
+    const auto& g = style.symbols();
+    const auto title = style.subsection() + source.display_name(style, id);
+    const auto count = terminal::quantity(source.token_count(), "token");
+    out << style.wrap(title, 2);
+    if (terminal::display_width(title) + 3 + count.size() <= style.width) {
+        out << style.paint(terminal::dim, g.separator + count);
+    } else {
+        out << '\n' << style.wrap("    " + style.paint(terminal::dim, count));
     }
-    out << "  " << style.paint(terminal::accent, std::format("{:>{}}", position_header, position_width))
-        << bar << style.paint(terminal::accent, std::format("{:<{}}", type_header, type_width))
-        << bar << style.paint(terminal::accent, value_header) << "\n  "
-        << style.table_rule({position_width, type_width, value_header.size()}) << '\n';
-    for (const auto& token : tokens) {
+    out << "\n\n";
+
+    const auto bar = style.paint(terminal::dim, std::format(" {} ", g.vertical));
+    const auto fixed = position_width + type_width + 8;
+    const std::string_view value_header = fixed + 14 <= style.width ? "Representation" : "Value";
+    const bool stacked = fixed + value_header.size() > style.width;
+    if (stacked) {
+        const auto labels = style.width < 23 ? "Pos Type Value" : "Line:Col / Type / Value";
+        out << style.wrap(style.paint(terminal::accent, labels)) << '\n'
+            << style.table_rule({style.width}) << '\n';
+    } else {
+        out << "  " << style.paint(terminal::accent, std::format("{:>{}}", position_header, position_width))
+            << bar << style.paint(terminal::accent, std::format("{:<{}}", type_header, type_width))
+            << bar << style.paint(terminal::accent, value_header) << "\n  "
+            << style.table_rule({position_width, type_width, value_header.size()}) << '\n';
+    }
+    for (const auto& token : source.get_tokens()) {
         const auto tone = token_color(token.type);
-        out << "  " << style.paint(terminal::dim, std::format("{:>{}}", position(token), position_width))
-            << bar << style.paint(tone, std::format("{:<{}}", to_string_token(token.type), type_width))
-            << bar << style.paint(tone, representation(token)) << '\n';
+        const auto location = position(token);
+        const auto kind = to_string_token(token.type);
+        const auto value = style.paint(tone, representation(token, g));
+        if (stacked) {
+            out << style.wrap(style.paint(terminal::dim, location) + " " + style.paint(tone, kind), 2)
+                << '\n' << style.wrap("  " + value, 2) << '\n';
+        } else {
+            const auto row = "  " + style.paint(terminal::dim, std::format("{:>{}}", location, position_width))
+                           + bar + style.paint(tone, std::format("{:<{}}", kind, type_width)) + bar;
+            if (style.interactive && fixed + terminal::display_width(value) > style.width) {
+                out << row << '\n' << style.wrap("    " + value, 4) << '\n';
+            } else {
+                out << row << value << '\n';
+            }
+        }
     }
 }
 } // namespace optic::compiler::lexer

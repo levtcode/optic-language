@@ -33,12 +33,14 @@ fall back to a point. Parser diagnostics underline the raw token rather than its
 decoded value; EOF and synthetic tokens may have zero-length ranges.
 
 Tabs expand to four-column stops in both source and markers. CRLF endings are
-removed for display. UTF-8 continuation bytes do not add marker columns; terminal
-widths for combining characters and double-width glyphs are not modeled.
+removed for display. Marker positions use the estimated display width of UTF-8
+grapheme clusters, including combining marks and wide characters. The reported
+source locations still use byte positions.
 
 `render(diagnostic)` returns plain text for tools and tests. `show`/`show_all` use
 the diagnostic color configuration. The CLI's `auto` mode enables colors only
-when stderr is a terminal; `enable` and `disable` override this. Severity and
+when stderr is a capable terminal and neither `TERM=dumb` nor a nonempty
+`NO_COLOR` disables color. Explicit `enable` and `disable` override this. Severity and
 markers use bold bright red (`\033[1;91m`) for errors, yellow for warnings and cyan for hints; gutters are
 gray. ANSI color is optional and does not carry unique information.
 

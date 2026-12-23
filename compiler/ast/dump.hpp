@@ -7,7 +7,10 @@
 
 namespace optic::compiler::ast {
 /// Deterministic tree representation for debug inspection and contract tests.
-void dump(const ModuleAST& module, std::ostream& out, bool color = false);
+void dump(const ModuleAST& module, std::ostream& out, terminal::Style style);
+inline void dump(const ModuleAST& module, std::ostream& out, bool color = false) {
+    dump(module, out, terminal::Style{color});
+}
 
 struct ModuleView {
     const ModuleAST& tree;

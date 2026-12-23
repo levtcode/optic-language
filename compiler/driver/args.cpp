@@ -39,13 +39,21 @@ std::string option_value(const ArgValue& value) {
 void print_settings(terminal::Style style, std::string_view heading,
                     std::string_view value_heading, std::size_t value_width,
                     const std::map<std::string, std::string>& settings) {
-    auto width = minimum_name_width;
+    auto width = style.width >= 40 ? minimum_name_width : std::size_t{4};
     for (const auto& [name, value] : settings) {
-        width = std::max(width, name.size());
+        width = std::max(width, terminal::display_width(name));
+        value_width = std::max(value_width, terminal::display_width(value));
     }
 
-    const auto bar = style.paint(terminal::dim, " │ ");
-    std::cout << '\n' << style.subsection(heading) << "\n    "
+    std::cout << '\n' << style.subsection(heading) << '\n';
+    if (width + value_width + 7 > style.width) {
+        for (const auto& [name, value] : settings) {
+            std::cout << style.wrap(name) << '\n' << style.wrap("  " + value) << '\n';
+        }
+        return;
+    }
+    const auto bar = style.paint(terminal::dim, std::format(" {} ", style.symbols().vertical));
+    std::cout << "    "
               << style.paint(terminal::accent, std::format("{:<{}}", "Name", width)) << bar
               << style.paint(terminal::accent, value_heading) << "\n    "
               << style.table_rule({width, value_width}) << '\n';
@@ -57,12 +65,15 @@ void print_settings(terminal::Style style, std::string_view heading,
 
 void print_args(const CompilerConfig& config) {
     const auto style = config.debug_style;
+    const auto& g = style.symbols();
     const auto& files = config.input_files;
-    std::cout << style.section("Compiler Configuration")
-              << style.subsection(std::format("Input files ({})", files.size())) << '\n';
+    const auto inputs = style.width < 21 ? "Files" : "Input files";
+    std::cout << style.section("Compiler Configuration", "Configuration", "Config")
+              << style.subsection(std::format("{} ({})", inputs, files.size())) << '\n';
     for (std::size_t i = 0; i < files.size(); ++i) {
-        std::cout << style.paint(terminal::dim, i + 1 == files.size() ? "    └── " : "    ├── ")
-                  << style.paint(terminal::name, text::escape_path(files[i])) << '\n';
+        const auto prefix = style.paint(terminal::dim, i + 1 == files.size() ? g.last : g.branch);
+        std::cout << style.wrap("    " + prefix + style.paint(terminal::name, text::escape_path(files[i])), 4)
+                  << '\n';
     }
 
     std::map<std::string, std::string> options, flags;
@@ -70,8 +81,8 @@ void print_args(const CompilerConfig& config) {
         options.emplace(name, style.paint(terminal::declaration, option_value(value)));
     }
     for (const auto& [name, enabled] : config.flags) {
-        flags.emplace(name, enabled ? style.paint(terminal::success, "● enabled")
-                                    : style.paint(terminal::dim, "○ disabled"));
+        flags.emplace(name, enabled ? style.paint(terminal::success, std::format("{} enabled", g.on))
+                                    : style.paint(terminal::dim, std::format("{} disabled", g.off)));
     }
     print_settings(style, "Options", "Value", 7, options);
     print_settings(style, "Flags", "State", 10, flags);

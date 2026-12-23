@@ -5,6 +5,7 @@
 #include "compiler/driver/compiler_instance.hpp"
 #include "compiler/lexer/lexer.hpp"
 
+#include <algorithm>
 #include <format>
 #include <fstream>
 #include <iostream>
@@ -17,13 +18,18 @@ using lexer::TokenType;
 void Preprocessor::trace(const std::string& message, terminal::Color tone, bool last) const {
     if (context.config().debug_trace()) {
         const auto style = context.config().debug_style;
-        const auto prefix = terminal::repeat("│   ", trace_depth) + (last ? "└── " : "├── ");
-        std::cout << "  " << style.paint(terminal::dim, prefix) << style.paint(tone, message) << '\n';
+        const auto& g = style.symbols();
+        const bool deep = style.interactive && trace_depth * terminal::display_width(g.guide) > style.width / 3;
+        const auto indent = deep ? std::format("[{}] ", trace_depth) : terminal::repeat(g.guide, trace_depth);
+        const auto prefix = indent + (last ? g.last : g.branch);
+        const auto line = "  " + style.paint(terminal::dim, prefix) + style.paint(tone, message);
+        std::cout << style.wrap(line, 4) << '\n';
     }
 }
 
 void Preprocessor::error(const Module& module, const lexer::token_t& token, const std::string& message) {
-    trace(std::format("✗ @{}:{} {}", token.line, token.column, lexer::escape_text(message)),
+    trace(std::format("{} @{}:{} {}", context.config().debug_style.symbols().error,
+                      token.line, token.column, lexer::escape_text(message)),
           terminal::failure);
 
     const SourceLocation loc{SourceKind::BufferNoAST, module.get_path(), "", token.line, token.column};
@@ -45,7 +51,8 @@ ModuleID Preprocessor::load(const std::filesystem::path& path, const SourceLocat
     }
 
     auto fail = [&](const std::string& message) {
-        trace("✗ Load failed: " + lexer::escape_text(message), terminal::failure);
+        trace(std::format("{} Load failed: {}", context.config().debug_style.symbols().error,
+                          lexer::escape_text(message)), terminal::failure);
         context.diagnostics().report(loc, "Error: " + message, "", "", DiagnosticsLevel::Error);
         return invalid_module_id;
     };
@@ -81,13 +88,14 @@ ModuleID Preprocessor::load(const std::filesystem::path& path, const SourceLocat
 bool Preprocessor::process(ModuleID id, std::size_t depth) {
     auto& module = *context.modules().get_module(id);
 
+    const auto& g = context.config().debug_style.symbols();
     if (module.state() == ModuleState::Ready) {
-        trace(std::format("✓ Already processed module [{}]", id), terminal::success);
+        trace(std::format("{} Already processed module [{}]", g.ok, id), terminal::success);
         return true;
     }
 
     if (module.state() == ModuleState::Failed) {
-        trace(std::format("✗ Already failed module [{}]", id), terminal::failure);
+        trace(std::format("{} Already failed module [{}]", g.error, id), terminal::failure);
         return false;
     }
 
@@ -98,7 +106,7 @@ bool Preprocessor::process(ModuleID id, std::size_t depth) {
     }
 
     if (context.config().debug_trace()) {
-        trace("→ Loading " + module.display_name(context.config().debug_style, id));
+        trace(std::format("{} Loading {}", g.arrow, module.display_name(context.config().debug_style, id)));
         ++trace_depth;
         trace("Source  " + terminal::quantity(module.get_buffer().size(), "byte"));
     }
@@ -118,8 +126,8 @@ bool Preprocessor::process(ModuleID id, std::size_t depth) {
     module.set_state(success ? ModuleState::Ready : ModuleState::Failed);
 
     if (context.config().debug_trace()) {
-        trace(std::format("{} [{}] · {}", success ? "✓ Processed" : "✗ Failed",
-                          id, terminal::quantity(module.token_count(), "token")),
+        trace(std::format("{} {} [{}]{}{}", success ? g.ok : g.error, success ? "Processed" : "Failed",
+                          id, g.separator, terminal::quantity(module.token_count(), "token")),
               success ? terminal::success : terminal::failure, true);
         --trace_depth;
     }
@@ -253,10 +261,13 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
     import_requests = imports_completed = lexical_tokens = 0;
 
     const auto style = context.config().debug_style;
+    const auto& g = style.symbols();
     if (context.config().debug_trace()) {
-        std::cout << style.section("Preprocessor Tracing")
-                  << style.paint(terminal::accent, "  ◆ Starting preprocessing") << '\n';
-        trace("Imports enabled · macros disabled", terminal::dim);
+        const auto start = std::format("  {} {}", g.major,
+                                       style.width < 28 ? "Start" : "Starting preprocessing");
+        std::cout << style.section("Preprocessor Tracing", "Preprocessing", "Trace")
+                  << style.wrap(style.paint(terminal::accent, start), 2) << '\n';
+        trace(std::format("Imports enabled{}macros disabled", g.separator), terminal::dim);
     }
 
     for (const auto& path : input_files) {
@@ -275,23 +286,32 @@ bool Preprocessor::run(const std::vector<std::string>& input_files) {
     const bool success = context.diagnostics().error_count() == errors_before;
 
     if (context.config().debug_trace()) {
-        trace(success ? "✓ Preprocessing completed" : "✗ Preprocessing failed",
-              success ? terminal::success : terminal::failure, true);
-        std::cout << style.section("Preprocessor Summary")
-                  << (success ? style.paint(terminal::success, "  ✓ Success")
-                              : style.paint(terminal::failure, "  ✗ Failed")) << "\n\n";
+        const auto tone = success ? terminal::success : terminal::failure;
+        const auto mark = success ? g.ok : g.error;
+        const auto phase = style.width < 36 ? "" : "Preprocessing ";
+        trace(std::format("{} {}{}", mark, phase, success ? "completed" : "failed"), tone, true);
+        const auto status = std::format("  {} {}", mark, success ? "Success" : "Failed");
+        std::cout << style.section("Preprocessor Summary", "Summary")
+                  << style.wrap(style.paint(tone, status)) << "\n\n";
+        const bool compact = style.width < 24;
+        const std::string_view indent = style.width < 27 ? "" : "  ";
+        const std::size_t label_width = compact ? 10 : 19;
+        const auto fixed = indent.size() + label_width + 3;
+        const auto digits = std::min<std::size_t>(4, style.width > fixed ? style.width - fixed : 1);
+        const auto bar = style.paint(terminal::dim, std::format(" {} ", g.vertical));
         auto row = [&](std::string_view label, std::size_t count, bool problem = false) {
             const auto color = problem ? (count ? terminal::failure : terminal::dim) : terminal::accent;
-            std::cout << std::format("  {:<19}", label) << style.paint(terminal::dim, " │ ")
-                      << style.paint(color, std::format("{:>4}", count)) << '\n';
+            const auto value = style.paint(color, std::format("{:>{}}", count, digits));
+            std::cout << style.wrap(std::format("{}{:<{}}{}{}", indent, label, label_width, bar, value))
+                      << '\n';
         };
-        row("Input files", input_files.size());
-        row("Loaded modules", context.modules().size());
-        row("Import requests", import_requests);
-        row("Successful imports", imports_completed);
-        row("Failed imports", import_requests - imports_completed, true);
-        row("Lexical tokens", lexical_tokens);
-        row("New errors", context.diagnostics().error_count() - errors_before, true);
+        row(compact ? "Files" : "Input files", input_files.size());
+        row(compact ? "Modules" : "Loaded modules", context.modules().size());
+        row(compact ? "Imports" : "Import requests", import_requests);
+        row(compact ? "Successful" : "Successful imports", imports_completed);
+        row(compact ? "Failed" : "Failed imports", import_requests - imports_completed, true);
+        row(compact ? "Tokens" : "Lexical tokens", lexical_tokens);
+        row(compact ? "Errors" : "New errors", context.diagnostics().error_count() - errors_before, true);
     }
 
     return success;

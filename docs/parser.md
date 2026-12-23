@@ -191,8 +191,10 @@ this is not a claim that these programs can already execute.
 ## Inspecting a syntax tree
 
 Both `opticc debug file.optic` and `optic debug file.optic --ast=tree` show a
-Unicode tree after the debug trace. Tree colors follow `--color-diagnostics`
-and use stdout terminal detection in automatic mode.
+tree after the debug trace. Its branches follow the [terminal settings](cli.md#debug-terminal-output)
+for Unicode, ASCII and color. Narrow terminals use shorter branches. If a
+prefix would occupy more than half the available columns, a bracketed depth
+replaces its indentation.
 
 The other formats write a single document to stdout in dependency-first order.
 Diagnostics go to stderr. A failed module is omitted and the command exits

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 OPTIC, OPTICC, FIXTURE = map(lambda arg: Path(arg).resolve(), sys.argv[1:4])
@@ -23,6 +24,8 @@ class CliIntegration(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.env = os.environ.copy()
+        self.env.pop("NO_COLOR", None)
+        self.env["TERM"] = "xterm-256color"
         for key in ("OPTIC_COMPILER", "OPTIC_DEBUG_LAUNCHER", "OPTIC_TEST_EXIT", "OPTIC_TEST_SIGNAL"):
             self.env.pop(key, None)
 
@@ -32,7 +35,7 @@ class CliIntegration(unittest.TestCase):
 
     def source(self, name="source with spaces.optic", contents="function main() { return 1 }\n"):
         path = self.directory / name
-        path.write_text(contents)
+        path.write_text(contents, encoding="utf-8")
         return path
 
     def assert_executable(self, result, expected):
@@ -219,46 +222,113 @@ class CliIntegration(unittest.TestCase):
                             (91, "Plus"), (91, "Binary Plus"), (92, "✓ Debug completed")]:
             self.assertIn(f"\x1b[{tone}m{label}".encode(), colored.stdout)
 
-    def narrow_terminal_output(self, *args):
+    def terminal_output(self, *args, columns=40, color=True):
         import fcntl
         import pty
         import select
         import struct
         import termios
+        import time
+
         master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
-        result = subprocess.run(args, cwd=self.directory, env=self.env, stdout=slave,
-                                stderr=subprocess.PIPE, timeout=5)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        data = bytearray()
-        while select.select([master], [], [], 0)[0]:
-            data.extend(os.read(master, 4096))
-        self.assertIn(b"\x1b[", data)
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+            data = bytearray()
+            with subprocess.Popen(args, cwd=self.directory, env=self.env, stdout=slave,
+                                  stderr=subprocess.PIPE) as process:
+                deadline = time.monotonic() + 5
+                while process.poll() is None or select.select([master], [], [], 0)[0]:
+                    if time.monotonic() > deadline:
+                        process.kill()
+                        self.fail("Timed out reading terminal output")
+                    if select.select([master], [], [], 0.02)[0]:
+                        data.extend(os.read(master, 4096))
+                self.assertEqual(process.returncode, 0, process.stderr.read())
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(b"\x1b[" in data, color)
         lines = re.sub(rb"\x1b\[\d+m", b"", data).decode().splitlines()
-        for line in lines[:4] + [line for line in lines if line.startswith("━━")]:
-            self.assertEqual(len(line), 40, line)
+        for line in lines:
+            width = sum(0 if unicodedata.combining(c) else
+                        2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line)
+            self.assertLessEqual(width, columns, line)
+            if line.startswith(("━━", "==", "╭", "╰")) or (line.startswith("│") and line.endswith("│")):
+                self.assertEqual(width, min(columns, 100), line)
         return lines
 
     @unittest.skipIf(os.name == "nt", "POSIX pseudo-terminal")
     def test_narrow_help_and_version(self):
         for executable in (OPTIC, OPTICC):
             for flag in ("--help", "--version"):
-                with self.subTest(executable=executable, flag=flag):
-                    lines = self.narrow_terminal_output(executable, flag)
-                    self.assertEqual(lines[4], "  Executable  " + executable.as_posix())
-                    for line in lines[5:]:
-                        self.assertLessEqual(len(line), 40, line)
+                for columns in (16, 24, 40, 120):
+                    with self.subTest(executable=executable, flag=flag, columns=columns):
+                        lines = self.terminal_output(executable, flag, columns=columns)
+                        self.assertIn(executable.as_posix(), "".join(lines))
+                        if columns == 16:
+                            self.assertNotIn("╭", lines[0])
+                        elif columns == 24:
+                            self.assertRegex(lines[3], r"v\d+\.\d+\.\d+")
+                            self.assertTrue(lines[4].startswith("╰"))
 
     @unittest.skipIf(os.name == "nt", "POSIX pseudo-terminal")
     def test_narrow_terminal(self):
-        source = self.source("tiny.optic", "1\n")
+        source = self.source("tiny.optic", '1\n"東京é東京é東京é東京é東京é"\n')
         for executable in (OPTIC, OPTICC):
-            lines = self.narrow_terminal_output(executable, "debug", source.name)
-            self.assertIn(f"{executable.stem} · debug", lines[2])
-            self.assertTrue(any("│ Value" in line and "Line:Col" in line for line in lines))
-            self.assertTrue(any("✓ Debug completed" in line for line in lines))
+            for columns in (16, 24, 40, 80):
+                with self.subTest(executable=executable, columns=columns):
+                    lines = self.terminal_output(executable, "debug", source.name, columns=columns)
+                    output = "\n".join(lines)
+                    self.assertIn(f"{executable.stem} · debug", output)
+                    self.assertEqual(output.count("é"), 10)
+                    self.assertEqual(output.count("東"), 10)
+                    if columns == 16:
+                        self.assertIn("━━ Config ━", output)
+                    elif columns == 24:
+                        self.assertIn("━━ Configuration ━", output)
+                    elif columns == 40:
+                        self.assertTrue(any("│ Value" in line and "Line:Col" in line for line in lines))
+                        self.assertIn("✓ Debug completed", output)
+
+    @unittest.skipIf(os.name == "nt", "POSIX locale and pseudo-terminal")
+    def test_color_and_charset_are_independent(self):
+        source = self.source("main.optic", "import lib\n1\n")
+        self.source("lib.optic", "2\n")
+        args = (OPTIC, "debug", source.name)
+        colored = self.terminal_output(*args, columns=80)
+        self.env["NO_COLOR"] = "1"
+        plain = self.terminal_output(*args, columns=80, color=False)
+        self.assertEqual(colored, plain)
+        self.assertIn("◆ Optic Toolchain", plain[1])
+        self.terminal_output(*args, "--color-diagnostics=enable", columns=80)
+        self.env.pop("NO_COLOR")
+        self.env["LC_ALL"] = "C"
+        ascii_lines = self.terminal_output(*args, columns=80)
+        self.assertIn("* Optic Toolchain", ascii_lines[1])
+        self.assertEqual(ascii_lines[0], "+" + "-" * 78 + "+")
+        output = "\n".join(ascii_lines[5:])
+        self.assertTrue(output.isascii())
+        self.assertIn("[OK] Imported [1] -> [2]", output)
+        self.assertIn("== Abstract Syntax Tree", output)
+        self.assertIn("Line:Col | Type", output)
+        self.env.pop("LC_ALL")
+        self.env["TERM"] = "dumb"
+        self.assertEqual(self.terminal_output(*args, columns=80, color=False), ascii_lines)
+        self.assertIn(b"[FAIL]", self.run_tool(OPTICC, "debug", "missing.optic").stdout)
+
+    def test_ascii_decoration_preserves_source_and_ast_exports(self):
+        source = self.source("values.optic", '"東京 ✓ ◆ │"\n')
+        documents = {}
+        for fmt in ("json", "dot", "svg", "html"):
+            result = self.run_tool(OPTICC, "debug", "--ast=" + fmt, source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            documents[fmt] = result.stdout
+        self.env["TERM"] = "dumb"
+        result = self.run_tool(OPTICC, "debug", source)
+        self.assertIn(b"== Preprocessed Tokens", result.stdout)
+        self.assertIn('"東京 ✓ ◆ │"'.encode(), result.stdout)
+        for fmt, expected in documents.items():
+            self.assertEqual(self.run_tool(OPTICC, "debug", "--ast=" + fmt, source).stdout, expected)
 
     def test_debug_two_sources_in_vscode_through_cli(self):
         directory = self.directory / ".vscode"

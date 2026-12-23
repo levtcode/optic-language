@@ -47,6 +47,13 @@ int main() {
               "Error: bad\n   |\n10 |     x\n   |     ^\n",
           "legacy helper alignment");
 
+    check(engine.format_msg("wide", "東x", 1, 4).ends_with("  |   ^\n"),
+          "a wide glyph must occupy two marker columns");
+    check(engine.format_msg("accent", "e\u0301x", 1, 4).ends_with("  |  ^\n"),
+          "a combining mark must stay with its base");
+    check(engine.format_msg("wide", "東é\tx", 1, 8).ends_with("1 | 東é x\n  |     ^\n"),
+          "tabs after wide and combining characters must use display columns");
+
     DiagnosticsEngine edges;
     edges.register_source("edge.optic", "one\r\n\ttwo\r\n\n");
     SourceLocation begin{SourceKind::BufferNoAST, "edge.optic", "", 1, 2};

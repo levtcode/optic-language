@@ -118,8 +118,9 @@ void Preprocessor::resolve_import(ModuleID id,
         path = std::filesystem::path(module.get_path()).parent_path() / path;
     }
 
+    const auto& g = context.config().debug_style.symbols();
     if (context.config().debug_trace()) {
-        trace(std::format("→ Import @{}:{}  {}", token.line, token.column,
+        trace(std::format("{} Import @{}:{}  {}", g.arrow, token.line, token.column,
                           terminal::display_path(path.generic_string())), terminal::type);
     }
     const auto dependency =
@@ -148,7 +149,7 @@ void Preprocessor::resolve_import(ModuleID id,
     ++imports_completed;
     module.record_import({dependency, request.name, request.alias, token.line, token.column});
 
-    trace(std::format("✓ Imported [{}] → [{}]{}", id, dependency,
+    trace(std::format("{} Imported [{}] {} [{}]{}", g.ok, id, g.arrow, dependency,
                       request.alias.empty() ? "" : " as " + request.alias), terminal::success);
 }
 } // namespace optic::compiler::preprocessor

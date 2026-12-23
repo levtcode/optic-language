@@ -53,7 +53,7 @@ they also sit beside each other (in the configuration directory where applicable
 The standalone compiler uses `opticc <build|run|debug> [options] <files.optic>`.
 Use `optic debug --help` or `opticc --help` to inspect compiler arguments.
 
-Both `--help` and `--version` show a Unicode banner with the tool name, version,
+Both `--help` and `--version` show a banner with the tool name, version,
 mode and absolute executable path. The coordinator identifies itself as
 `Optic Toolchain` and the compiler as `Optic Compiler`. Compiler-specific help
 uses the compiler banner. Redirected output retains the banner without ANSI
@@ -78,10 +78,11 @@ opticc debug -- -filename.optic
 flags enable the flag once rather than toggling it. `--name=value` parses the
 value after `=` and validates its type against the declared option.
 `--color-diagnostics` controls ANSI colors for diagnostics and the debug tree
-trace. The default `auto` checks stdout and stderr independently, so redirecting
-the trace to a file leaves it free of ANSI escapes. Use `enable` to force color
-or `disable` to keep Unicode without color. Standalone AST exports stay free of
-terminal formatting in all three modes.
+trace. The default `auto` checks stdout and stderr independently. It skips color
+for redirected streams, a nonempty `NO_COLOR` variable or `TERM=dumb`. On Windows
+the console must also have virtual terminal processing enabled. Explicit
+`enable` and `disable` override automatic color selection. Standalone AST
+exports stay free of terminal formatting in all three modes.
 
 `-Wall` updates diagnostic
 configuration; warning coverage still depends on frontend implementation. `-g`
@@ -191,16 +192,33 @@ component needs interactive requests or useful state between commands.
 
 ## Debug terminal output
 
-The default `debug` view (`--ast=tree`) opens with the compiler version, mode and
-executable path. Section rules follow the terminal width up to 100 columns and
-use 80 columns when the width is unknown. The configuration shows input files
-in command-line order and sorts options and flags by name.
+Help, version and the default debug view (`--ast=tree`) measure the terminal
+when printing starts. The layout uses up to 100 columns, with a default of 80
+when the width is unknown. In a narrow terminal the banner moves the version
+onto its own line, then drops the frame if needed. Long headings use shorter
+names. Paths and trace lines wrap without truncation. Redirected traces retain
+full logical lines. Width estimates use C++23 Unicode formatting and exclude
+ANSI color sequences. Fonts and terminal settings can affect actual glyph widths.
+
+Color and Unicode are independent. On POSIX, the tools check the locale's
+character encoding (`LC_ALL`, `LC_CTYPE`, then `LANG`). Windows consoles use
+the output code page. A non-UTF-8 terminal or `TERM=dumb` selects ASCII borders,
+tree branches and status markers. Paths and source text retain their original
+characters. Font coverage cannot be detected automatically.
+
+```sh
+NO_COLOR=1 optic debug main.optic
+TERM=dumb optic debug main.optic
+```
+
+The configuration shows input files in command-line order and sorts options
+and flags by name. Here is the layout at 40 columns in a UTF-8 terminal.
 
 ```text
 ━━ Compiler Configuration ━━━━━━━━━━━━━━
 
   ◇ Input files (1)
-    └── .vscode/file1.optic
+    └ .vscode/file1.optic
 
   ◇ Options
     Name                 │ Value
